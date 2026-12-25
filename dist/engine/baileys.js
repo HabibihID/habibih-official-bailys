@@ -1,6 +1,6 @@
 import { DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore } from 'baileys';
 import { makeWASocket } from '../socket.js';
-import { bareJid, collect, isLid, isPn } from '../util.js';
+import { bareJid, collect, isLid, isPn, phoneOf } from '../util.js';
 import { openAuth } from './auth.js';
 import { Engine } from './types.js';
 const toGroupInfo = (g) => ({
@@ -14,10 +14,6 @@ const toGroupInfo = (g) => ({
     }))
 });
 const textOf = (v) => (typeof v === 'string' ? v : v?.text) || undefined;
-const phoneOf = (...jids) => {
-    const pn = jids.find(isPn);
-    return pn && bareJid(pn).split('@')[0];
-};
 const toChannelInfo = (c) => {
     const t = c.thread_metadata;
     const invite = t?.invite ?? c.invite;
@@ -140,7 +136,7 @@ export class BaileysEngine extends Engine {
                 const loggedOut = code === DisconnectReason.loggedOut && !this.stopping;
                 this.emit('close', { reason, code, willReconnect: sock.getStatus() === 'reconnecting' || sock.getStatus() === 'connecting' });
                 if (loggedOut) {
-                    await this.release(true);
+                    await this.releaseAndForget();
                     this.emit('logout');
                 }
             }
@@ -187,23 +183,24 @@ export class BaileysEngine extends Engine {
             for (const c of calls) {
                 if (c.status !== 'offer' || c.offline)
                     continue;
-                const pn = c.callerPn ?? (isPn(c.from) ? c.from : undefined);
-                this.emit('call', { id: c.id, from: c.from, phone: pn && bareJid(pn).split('@')[0], isVideo: !!c.isVideo, isGroup: !!c.isGroup });
+                this.emit('call', { id: c.id, from: c.from, phone: phoneOf(c.callerPn, c.from), isVideo: !!c.isVideo, isGroup: !!c.isGroup });
             }
         }));
     }
-    async release(clear = false) {
+    async disconnect() {
         const { raw, auth } = this;
         this.auth = undefined;
         await raw?.destroy();
-        if (!auth)
-            return;
-        if (clear)
-            await auth.clear();
-        else {
-            await auth.save().catch(() => { });
-            auth.close();
-        }
+        return auth;
+    }
+    async release() {
+        const auth = await this.disconnect();
+        await auth?.save().catch(() => { });
+        auth?.close();
+    }
+    async releaseAndForget() {
+        const auth = await this.disconnect();
+        await auth?.clear();
     }
     async stop() {
         this.stopping = true;
@@ -212,7 +209,7 @@ export class BaileysEngine extends Engine {
     async logout() {
         this.stopping = true;
         await this.raw.logout().catch(() => { });
-        await this.release(true);
+        await this.releaseAndForget();
         this.emit('logout');
     }
     requestPairingCode(phone, custom) {
@@ -255,8 +252,11 @@ export class BaileysEngine extends Engine {
         if (about !== undefined)
             await this.raw.updateProfileStatus(about);
     }
-    async block(jid, blocked) {
-        await this.raw.updateBlockStatus(jid, blocked ? 'block' : 'unblock');
+    async block(jid) {
+        await this.raw.updateBlockStatus(jid, 'block');
+    }
+    async unblock(jid) {
+        await this.raw.updateBlockStatus(jid, 'unblock');
     }
     async groupInfo(jid) {
         return toGroupInfo(await this.raw.groupMetadata(jid));
@@ -285,8 +285,11 @@ export class BaileysEngine extends Engine {
         if (approval !== undefined)
             await this.raw.groupJoinApprovalMode(jid, approval ? 'on' : 'off');
     }
-    async groupInviteCode(jid, revoke = false) {
-        return (await (revoke ? this.raw.groupRevokeInvite(jid) : this.raw.groupInviteCode(jid))) ?? '';
+    async groupInviteCode(jid) {
+        return (await this.raw.groupInviteCode(jid)) ?? '';
+    }
+    async groupRevokeInvite(jid) {
+        return (await this.raw.groupRevokeInvite(jid)) ?? '';
     }
     async groupJoin(code) {
         return (await this.raw.groupAcceptInvite(code)) ?? '';

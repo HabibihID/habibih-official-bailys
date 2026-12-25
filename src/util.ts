@@ -29,6 +29,11 @@ export const isGroup = (jid?: string | null) => !!jid?.endsWith('@g.us')
 export const isPn = (jid?: string | null) => !!jid?.endsWith('@s.whatsapp.net')
 export const isLid = (jid?: string | null) => !!jid?.endsWith('@lid')
 export const jidUser = (jid: string) => bareJid(jid).split('@')[0]!
+/** Nomor HP dari JID pertama yang berupa nomor (bukan LID). */
+export const phoneOf = (...jids: (string | null | undefined)[]): string | undefined => {
+	const pn = jids.find(isPn)
+	return pn ? jidUser(pn) : undefined
+}
 /** Teks mention: `@628xx`. Pakai bersama `mentions: [jid]`. */
 export const tag = (jid: string) => `@${jidUser(jid)}`
 

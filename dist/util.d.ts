@@ -12,6 +12,8 @@ export declare const isGroup: (jid?: string | null) => boolean;
 export declare const isPn: (jid?: string | null) => boolean;
 export declare const isLid: (jid?: string | null) => boolean;
 export declare const jidUser: (jid: string) => string;
+/** Nomor HP dari JID pertama yang berupa nomor (bukan LID). */
+export declare const phoneOf: (...jids: (string | null | undefined)[]) => string | undefined;
 /** Teks mention: `@628xx`. Pakai bersama `mentions: [jid]`. */
 export declare const tag: (jid: string) => string;
 export declare const sleep: (ms: number) => Promise<void>;

@@ -1,6 +1,8 @@
 import type { WAMessage } from 'baileys';
 import type { Message } from './message.js';
-/** Ingatan poll di disk. Suara dari WhatsApp hanya berisi hash pilihan, jadi daftar pilihannya harus disimpan sendiri. */
+/** Suara poll hanya berisi hash SHA-256 dari nama pilihan. */
+export declare const pickedOptions: (poll: Message, hashes: Uint8Array[]) => string[];
+/** Ingatan poll di disk. Tanpa daftar pilihannya, suara yang datang setelah restart tidak bisa dibaca. */
 export declare class PollStore {
     private readonly db;
     constructor(dir: string);

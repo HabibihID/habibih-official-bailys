@@ -9,6 +9,7 @@ const client = new Client({
 	session: 'main',
 	owner: config.owner,
 	prefix: config.prefix,
+	self: config.self,
 	phone: config.phone || undefined,
 	pairingCode: config.pairingCode || undefined,
 	proxy: config.proxy || undefined

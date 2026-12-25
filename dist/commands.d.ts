@@ -65,6 +65,9 @@ export declare class CommandRouter {
     private denial;
     private execute;
     private loadFile;
+    private unloadFile;
+    /** Muat ulang file yang baru disimpan; file yang sudah dihapus dilepas command-nya. */
+    private reloadFile;
     /** Muat semua file command di folder (termasuk subfolder). `watch: true` memuat ulang saat file disimpan. */
     loadDir(dir: string, { watch: live }?: {
         watch?: boolean | undefined;
@@ -72,4 +75,5 @@ export declare class CommandRouter {
         loaded: number;
         watcher?: FSWatcher;
     }>;
+    private watchDir;
 }

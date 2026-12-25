@@ -1,6 +1,7 @@
 export * from 'baileys';
 export { makeWASocket, makeWASocket as default, type HabibihSocket } from './socket.js';
-export { Client, qrToBuffer, qrToDataURL, type ClientEvents, type ClientOptions } from './client.js';
+export { qrToBuffer, qrToDataURL } from './qr.js';
+export { Client, type ClientEvents, type ClientOptions } from './client.js';
 export { Message, type SendOptions } from './message.js';
 export { type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js';
 export { normalizeContent, toButton, type ButtonInput, type CardInput, type FriendlyContent, type ListRowInput, type ListSectionInput, type MediaInput } from './content.js';

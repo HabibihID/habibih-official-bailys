@@ -9,6 +9,8 @@ export default {
 	pairingCode: '',
 	// Kosongkan bila server tersambung langsung ke internet. Contoh: 'http://user:pass@host:8080'
 	proxy: process.env.BOT_PROXY ?? '',
+	// true: command yang kamu ketik dari nomor bot sendiri juga dijawab, di chat mana pun (termasuk chat diri sendiri).
+	self: true,
 	prefix: ['.', '!', '/', '#'],
 	// Tampilan terminal. art: 'robot', 'tengkorak', 'roket', './gambar.png', atau false. show: 'all', 'command', atau 'connection'.
 	log: { art: 'robot', show: 'all', timeZone: 'Asia/Jakarta' },

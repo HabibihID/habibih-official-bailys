@@ -124,7 +124,8 @@ export declare abstract class Engine extends SafeEmitter<EngineEvents> {
         name?: string;
         about?: string;
     }): Promise<void>;
-    abstract block(jid: string, blocked: boolean): Promise<void>;
+    abstract block(jid: string): Promise<void>;
+    abstract unblock(jid: string): Promise<void>;
     abstract groupInfo(jid: string): Promise<GroupInfo>;
     abstract groups(): Promise<GroupInfo[]>;
     abstract groupCreate(name: string, members: string[]): Promise<GroupInfo>;
@@ -137,7 +138,9 @@ export declare abstract class Engine extends SafeEmitter<EngineEvents> {
         ephemeral?: number;
         approval?: boolean;
     }): Promise<void>;
-    abstract groupInviteCode(jid: string, revoke?: boolean): Promise<string>;
+    abstract groupInviteCode(jid: string): Promise<string>;
+    /** Matikan link lama dan buat kode baru. */
+    abstract groupRevokeInvite(jid: string): Promise<string>;
     abstract groupJoin(code: string): Promise<string>;
     abstract groupLeave(jid: string): Promise<void>;
     abstract groupRequests(jid: string): Promise<JoinRequest[]>;

@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises'
 import { watch, type FSWatcher } from 'node:fs'
 import { createRequire } from 'node:module'
-import { extname, join, resolve } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Client } from './client.js'
 import type { Message } from './message.js'
@@ -57,6 +57,8 @@ export const defaultReplies: Replies = {
 
 const namesOf = (c: Command) => [c.name].flat().map(n => n.toLowerCase())
 const PLUGIN_EXT = new Set(['.js', '.mjs', '.cjs'])
+const FILE_GONE = new Set(['ENOENT', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'])
+const RELOAD_DELAY_MS = 150
 const require = createRequire(import.meta.url)
 
 export class CommandRouter {
@@ -149,9 +151,11 @@ export class CommandRouter {
 		} catch (e) {
 			if (c.loading) m.react('❌').catch(() => {})
 			// Kesalahan pemakai, bukan bug: cukup dijawab.
-			if (e instanceof MediaTooLargeError) done('denied', { reason: 'file terlalu besar' })
-			else done('error', { error: e })
-			if (e instanceof MediaTooLargeError) return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => {}))
+			if (e instanceof MediaTooLargeError) {
+				done('denied', { reason: 'file terlalu besar' })
+				return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => {}))
+			}
+			done('error', { error: e })
 			this.client.reportError(e, `command ${m.command}`)
 			if (this.replies.error) await m.reply(this.replies.error).catch(() => {})
 		}
@@ -167,9 +171,22 @@ export class CommandRouter {
 		const commands: Command[] = [exported].flat().filter(c => c && c.name && typeof c.run === 'function')
 		if (!commands.length) throw new TypeError(`[habibih] ${file} harus export default { name, run } atau array-nya`)
 		// Versi lama baru dilepas setelah versi baru berhasil dimuat.
-		for (const old of this.fileCommands.get(file) ?? []) this.remove(old)
+		this.unloadFile(file)
 		this.fileCommands.set(file, commands)
 		commands.forEach(c => this.add(c))
+	}
+	private unloadFile(file: string): void {
+		for (const command of this.fileCommands.get(file) ?? []) this.remove(command)
+		this.fileCommands.delete(file)
+	}
+	/** Muat ulang file yang baru disimpan; file yang sudah dihapus dilepas command-nya. */
+	private async reloadFile(file: string): Promise<void> {
+		try {
+			await this.loadFile(file)
+		} catch (e: any) {
+			if (FILE_GONE.has(e?.code)) this.unloadFile(file)
+			else this.client.reportError(e, `plugin ${basename(file)}`)
+		}
 	}
 
 	/** Muat semua file command di folder (termasuk subfolder). `watch: true` memuat ulang saat file disimpan. */
@@ -186,22 +203,22 @@ export class CommandRouter {
 				this.client.reportError(e, `plugin ${entry.name}`)
 			}
 		}
-		if (!live) return { loaded }
+		return live ? { loaded, watcher: this.watchDir(root) } : { loaded }
+	}
+
+	private watchDir(root: string): FSWatcher {
 		const timers = new Map<string, NodeJS.Timeout>()
 		const watcher = watch(root, { recursive: true }, (_, name) => {
 			if (!name || !PLUGIN_EXT.has(extname(name))) return
 			const file = join(root, name)
+			// Editor sering menulis file beberapa kali untuk sekali simpan.
 			clearTimeout(timers.get(file))
 			timers.set(file, setTimeout(() => {
 				timers.delete(file)
-				this.loadFile(file).catch((e: any) => {
-					if (e?.code !== 'ENOENT' && e?.code !== 'ERR_MODULE_NOT_FOUND' && e?.code !== 'MODULE_NOT_FOUND') return this.client.reportError(e, `plugin ${name}`)
-					for (const old of this.fileCommands.get(file) ?? []) this.remove(old)
-					this.fileCommands.delete(file)
-				})
-			}, 150))
+				void this.reloadFile(file)
+			}, RELOAD_DELAY_MS))
 		})
 		watcher.on('error', e => this.client.reportError(e, 'plugin watcher'))
-		return { loaded, watcher }
+		return watcher
 	}
 }

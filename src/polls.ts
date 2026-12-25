@@ -1,4 +1,5 @@
 import type { WAMessage } from 'baileys'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { JsonDB } from './db.js'
 import type { Message } from './message.js'
@@ -6,7 +7,17 @@ import type { Message } from './message.js'
 type StoredPoll = { chat: string; name: string; options: string[]; fromMe: boolean; participant?: string; at: number }
 const MAX_POLLS = 1000
 
-/** Ingatan poll di disk. Suara dari WhatsApp hanya berisi hash pilihan, jadi daftar pilihannya harus disimpan sendiri. */
+const pollBodyOf = (m: Message): { name?: string; options: { optionName: string }[] } | undefined =>
+	Object.values(m.content ?? {}).find((body: any) => body?.options) as any
+const optionNamesOf = (m: Message) => pollBodyOf(m)?.options.map(o => o.optionName) ?? []
+
+/** Suara poll hanya berisi hash SHA-256 dari nama pilihan. */
+export const pickedOptions = (poll: Message, hashes: Uint8Array[]): string[] => {
+	const picked = new Set(hashes.map(h => Buffer.from(h).toString('hex')))
+	return optionNamesOf(poll).filter(name => picked.has(createHash('sha256').update(name).digest('hex')))
+}
+
+/** Ingatan poll di disk. Tanpa daftar pilihannya, suara yang datang setelah restart tidak bisa dibaca. */
 export class PollStore {
 	private readonly db: JsonDB<{ polls: Record<string, StoredPoll> }>
 
@@ -16,10 +27,10 @@ export class PollStore {
 	remember(m: Message): void {
 		const { polls } = this.db.data
 		if (m.type !== 'poll' || polls[m.id]) return
-		const poll: any = Object.values(m.content ?? {}).find((v: any) => v?.options)
-		if (!poll) return
+		const body = pollBodyOf(m)
+		if (!body) return
 		polls[m.id] = {
-			chat: m.chat, name: poll.name ?? '', options: poll.options.map((o: any) => o.optionName), fromMe: m.fromMe, at: Date.now(),
+			chat: m.chat, name: body.name ?? '', options: optionNamesOf(m), fromMe: m.fromMe, at: Date.now(),
 			...(m.key.participant ? { participant: m.key.participant } : {})
 		}
 		const ids = Object.keys(polls)

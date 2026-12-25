@@ -1,5 +1,5 @@
 import type { Client } from '../client.js';
-import { ARTS } from './art.js';
+import type { ARTS } from './art.js';
 export type ConsoleLogOptions = {
     /** Gambar saat bot menyala: nama bawaan, teks ASCII sendiri, path gambar (otomatis diubah ke ASCII), atau `false`. */
     art?: keyof typeof ARTS | (string & {}) | false;

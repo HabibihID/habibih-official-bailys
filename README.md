@@ -55,7 +55,7 @@ npm install
 npm start
 ```
 
-Isi dulu `config.js`: nomor owner, dan `phone` kalau mau login pakai pairing code. Lalu kirim `.menu` ke nomor bot.
+Isi dulu `config.js`: nomor owner, dan `phone` kalau mau login pakai pairing code. Lalu kirim `.menu` ke nomor bot, atau ketik di chat diri sendiri (`self: true` di `config.js`).
 
 ## Tombol
 
@@ -277,7 +277,7 @@ Nomor HP disamarkan. Untuk membuat log sendiri, pakai event `command`: `{ messag
 
 Saat koneksi putus, pesan ditahan sampai `queueTimeout` (default 60 detik) sebelum dianggap gagal.
 
-Banyak nomor sekaligus: buat beberapa `Client` dengan `session` berbeda. Pakai nomor sendiri sebagai bot: `self: true`.
+Banyak nomor sekaligus: buat beberapa `Client` dengan `session` berbeda. Pakai nomor sendiri sebagai bot: `self: true`. Command yang kamu ketik dari nomor itu dijawab di chat mana pun, termasuk chat diri sendiri, dan balasan bot tidak diproses lagi sehingga tidak loop.
 
 ## Mesin zapo
 

@@ -19,7 +19,9 @@ export declare class BaileysEngine extends Engine {
     private readonly reconnect;
     start(): Promise<void>;
     private bind;
+    private disconnect;
     private release;
+    private releaseAndForget;
     stop(): Promise<void>;
     logout(): Promise<void>;
     requestPairingCode(phone: string, custom?: string): Promise<string>;
@@ -35,7 +37,8 @@ export declare class BaileysEngine extends Engine {
         name?: string;
         about?: string;
     }): Promise<void>;
-    block(jid: string, blocked: boolean): Promise<void>;
+    block(jid: string): Promise<void>;
+    unblock(jid: string): Promise<void>;
     groupInfo(jid: string): Promise<GroupInfo>;
     groups(): Promise<GroupInfo[]>;
     groupCreate(name: string, members: string[]): Promise<GroupInfo>;
@@ -45,7 +48,8 @@ export declare class BaileysEngine extends Engine {
         status: number;
     }[]>;
     groupUpdate(jid: string, { name, desc, announce, locked, ephemeral, approval }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
-    groupInviteCode(jid: string, revoke?: boolean): Promise<string>;
+    groupInviteCode(jid: string): Promise<string>;
+    groupRevokeInvite(jid: string): Promise<string>;
     groupJoin(code: string): Promise<string>;
     groupLeave(jid: string): Promise<void>;
     groupRequests(jid: string): Promise<{

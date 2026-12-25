@@ -1,5 +1,6 @@
-import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
+import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WAMessageKey } from 'baileys';
 import { type AlbumItem } from './album.js';
+import { type PendingAnswer } from './answers.js';
 import { CommandRouter, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js';
 import { type FriendlyContent, type MediaInput } from './content.js';
 import type { CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult } from './engine/types.js';
@@ -25,7 +26,7 @@ export type ClientOptions = {
     owner?: string | string[];
     /** Default `['.', '!', '/', '#']`. String kosong berarti tanpa prefix. */
     prefix?: string | string[] | RegExp;
-    /** Proses juga pesan yang diketik dari nomor bot sendiri. Default `false`. */
+    /** Proses juga command yang diketik dari nomor bot sendiri, termasuk di chat diri sendiri. Balasan bot tetap diabaikan. Default `false`. */
     self?: boolean;
     /** Abaikan command di pesan yang lebih tua dari ini (detik) saat bot baru nyala. Default 60, 0 = jangan abaikan. */
     maxAge?: number;
@@ -111,11 +112,6 @@ export type ClientEvents = {
     }];
     error: [error: unknown, where: string];
 };
-type Waiter = {
-    promise: Promise<Message | null>;
-    cancel(): void;
-};
-type Requester = string | JoinRequest;
 export declare class Client extends SafeEmitter<ClientEvents> {
     /** Mesin yang dipakai. `client.engine.raw` = socket Baileys / WaClient asli. */
     engine: Engine;
@@ -123,19 +119,11 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     private readonly options;
     private readonly owners;
     private readonly seen;
-    private readonly groupCache;
-    private readonly groupPending;
-    private readonly waiters;
     private readonly watchers;
-    /** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
-    private readonly queue;
-    /** Pengiriman susulan per chat, dijalankan satu per satu supaya urutannya tetap. */
-    private readonly replays;
-    private sendCount;
+    private readonly outbox;
+    private readonly answers;
+    private readonly directory;
     private polls?;
-    private queueTimer?;
-    /** Alasan koneksi berhenti untuk seterusnya, bila ada. */
-    private halted?;
     constructor(options?: ClientOptions);
     /** @internal */
     get maxMediaBytes(): number;
@@ -151,11 +139,14 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     stop(): Promise<void>;
     /** Keluar dari perangkat tertaut dan hapus sesi. */
     logout(): Promise<void>;
-    private bind;
+    private bindConnection;
+    private bindActivity;
     private lookup;
     private receive;
+    /** Pesan yang menumpuk selama bot mati jangan dijawab semuanya sekaligus. */
+    private isStale;
     /** Tunggu pesan berikutnya dari orang tertentu di chat tertentu. */
-    waitFor(chat: string, sender: string, timeout?: number): Waiter;
+    waitFor(chat: string, sender: string, timeout?: number): PendingAnswer;
     command(command: Command): this;
     command(name: string | string[], run: CommandHandler): this;
     command(name: string | string[], options: CommandOptions, run: CommandHandler): this;
@@ -168,21 +159,12 @@ export declare class Client extends SafeEmitter<ClientEvents> {
         watch?: boolean;
     }): Promise<number>;
     isOwner(m: Message): boolean;
-    private halt;
-    /** Selesai begitu koneksi siap, sesuai urutan pengiriman. Hasil `true` berarti sempat menunggu. */
-    private whenConnected;
-    private drain;
-    private replay;
-    /**
-     * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
-     * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
-     * @internal
-     */
+    /** Kirim konten resmi Baileys apa adanya, dengan antrean saat koneksi putus. @internal */
     deliver(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage | undefined>;
     /** Kirim apa pun. `jid` boleh nomor biasa (`628…`) atau JID. */
     send(jid: string, content: FriendlyContent, options?: SendOptions): Promise<Message>;
     /** Audio tanpa mimetype yang benar tidak bisa diputar di HP, jadi dideteksi (dan voice note dikonversi) di sini. */
-    private prepare;
+    private withPlayableAudio;
     /** Beberapa foto/video dalam satu album. */
     sendAlbum(jid: string, items: AlbumItem[], { caption, ...options }?: SendOptions & {
         caption?: string;
@@ -204,7 +186,6 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     }): Promise<void>;
     block(jid: string): Promise<void>;
     unblock(jid: string): Promise<void>;
-    private freshGroup;
     /** Info grup, disimpan 5 menit dan otomatis disegarkan saat anggota/pengaturan berubah. */
     groupInfo(jid: string, fresh?: boolean): Promise<GroupInfo>;
     isAdmin(group: string, jid: string): Promise<boolean>;
@@ -216,37 +197,30 @@ export declare class Client extends SafeEmitter<ClientEvents> {
         kick: (who: string | string[]) => Promise<ParticipantResult[]>;
         promote: (who: string | string[]) => Promise<ParticipantResult[]>;
         demote: (who: string | string[]) => Promise<ParticipantResult[]>;
-        /** Semua anggota boleh kirim pesan. */
         open: () => Promise<void>;
-        /** Hanya admin yang boleh kirim pesan. */
         close: () => Promise<void>;
-        /** Hanya admin yang boleh ubah info grup. */
         lock: () => Promise<void>;
         unlock: () => Promise<void>;
         setName: (name: string) => Promise<void>;
         setDescription: (desc: string) => Promise<void>;
         setAvatar: (image: MediaInput) => Promise<void>;
-        /** Pesan sementara, dalam detik. 0 = mati. */
         setDisappearing: (seconds: number) => Promise<void>;
         link: () => Promise<string>;
         revokeLink: () => Promise<string>;
-        /** Anggota baru harus disetujui admin (`true`) atau bebas masuk (`false`). */
         setApproval: (on: boolean) => Promise<void>;
-        /** Daftar orang yang menunggu persetujuan. */
         requests: () => Promise<JoinRequest[]>;
-        /** Terima permintaan: satu JID, beberapa JID, atau hasil `requests()`. */
-        approve: (who: Requester | readonly Requester[]) => Promise<ParticipantResult[]>;
-        reject: (who: Requester | readonly Requester[]) => Promise<ParticipantResult[]>;
+        approve: (who: (string | JoinRequest) | readonly (string | JoinRequest)[]) => Promise<ParticipantResult[]>;
+        reject: (who: (string | JoinRequest) | readonly (string | JoinRequest)[]) => Promise<ParticipantResult[]>;
         leave: () => Promise<void>;
-        /** Mention semua anggota tanpa menampilkan daftar nama. */
         hideTag: (content: FriendlyContent, options?: SendOptions) => Promise<Message>;
     };
     groups(): Promise<GroupInfo[]>;
     createGroup(name: string, members: string[]): Promise<GroupInfo>;
+    /** Gabung grup lewat link undangan atau kodenya. */
+    joinGroup(link: string): Promise<string>;
     /** Semua aksi channel. Terima JID (`…@newsletter`) atau link `https://whatsapp.com/channel/…`. */
     channel(idOrLink: string): {
         info: () => Promise<ChannelInfo>;
-        /** Kirim ke channel. Bot harus owner atau admin channel. */
         send: (content: FriendlyContent, options?: SendOptions) => Promise<Message>;
         follow: () => Promise<void>;
         unfollow: () => Promise<void>;
@@ -257,10 +231,4 @@ export declare class Client extends SafeEmitter<ClientEvents> {
         setAvatar: (image: MediaInput) => Promise<void>;
     };
     createChannel(name: string, description?: string): Promise<ChannelInfo>;
-    /** Gabung lewat link undangan atau kodenya. */
-    joinGroup(link: string): Promise<string>;
 }
-/** QR → `data:image/png;base64,…` untuk ditampilkan di web. */
-export declare const qrToDataURL: (qr: string) => Promise<string>;
-export declare const qrToBuffer: (qr: string) => Promise<Buffer>;
-export {};

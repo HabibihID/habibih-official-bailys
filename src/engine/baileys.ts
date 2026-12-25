@@ -4,7 +4,7 @@ import {
 } from 'baileys'
 import type { Agent as HttpsAgent } from 'node:https'
 import { makeWASocket, type HabibihSocket } from '../socket.js'
-import { bareJid, collect, isLid, isPn } from '../util.js'
+import { bareJid, collect, isLid, isPn, phoneOf } from '../util.js'
 import { openAuth, type AuthStore } from './auth.js'
 import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
 
@@ -20,10 +20,6 @@ const toGroupInfo = (g: GroupMetadata): GroupInfo => ({
 })
 
 const textOf = (v: any): string | undefined => (typeof v === 'string' ? v : v?.text) || undefined
-const phoneOf = (...jids: (string | undefined)[]) => {
-	const pn = jids.find(isPn)
-	return pn && bareJid(pn).split('@')[0]
-}
 const toChannelInfo = (c: NewsletterMetadata): ChannelInfo => {
 	const t = c.thread_metadata
 	const invite = t?.invite ?? c.invite
@@ -147,7 +143,7 @@ export class BaileysEngine extends Engine {
 				const loggedOut = code === DisconnectReason.loggedOut && !this.stopping
 				this.emit('close', { reason, code, willReconnect: sock.getStatus() === 'reconnecting' || sock.getStatus() === 'connecting' })
 				if (loggedOut) {
-					await this.release(true)
+					await this.releaseAndForget()
 					this.emit('logout')
 				}
 			}
@@ -184,22 +180,25 @@ export class BaileysEngine extends Engine {
 		ev.on('call', guard(calls => {
 			for (const c of calls) {
 				if (c.status !== 'offer' || c.offline) continue
-				const pn = c.callerPn ?? (isPn(c.from) ? c.from : undefined)
-				this.emit('call', { id: c.id, from: c.from, phone: pn && bareJid(pn).split('@')[0], isVideo: !!c.isVideo, isGroup: !!c.isGroup })
+				this.emit('call', { id: c.id, from: c.from, phone: phoneOf(c.callerPn, c.from), isVideo: !!c.isVideo, isGroup: !!c.isGroup })
 			}
 		}))
 	}
 
-	private async release(clear = false) {
+	private async disconnect(): Promise<AuthStore | undefined> {
 		const { raw, auth } = this
 		this.auth = undefined
 		await raw?.destroy()
-		if (!auth) return
-		if (clear) await auth.clear()
-		else {
-			await auth.save().catch(() => {})
-			auth.close()
-		}
+		return auth
+	}
+	private async release() {
+		const auth = await this.disconnect()
+		await auth?.save().catch(() => {})
+		auth?.close()
+	}
+	private async releaseAndForget() {
+		const auth = await this.disconnect()
+		await auth?.clear()
 	}
 	async stop() {
 		this.stopping = true
@@ -208,7 +207,7 @@ export class BaileysEngine extends Engine {
 	async logout() {
 		this.stopping = true
 		await this.raw.logout().catch(() => {})
-		await this.release(true)
+		await this.releaseAndForget()
 		this.emit('logout')
 	}
 	requestPairingCode(phone: string, custom?: string) {
@@ -248,8 +247,11 @@ export class BaileysEngine extends Engine {
 		if (name !== undefined) await this.raw.updateProfileName(name)
 		if (about !== undefined) await this.raw.updateProfileStatus(about)
 	}
-	async block(jid: string, blocked: boolean) {
-		await this.raw.updateBlockStatus(jid, blocked ? 'block' : 'unblock')
+	async block(jid: string) {
+		await this.raw.updateBlockStatus(jid, 'block')
+	}
+	async unblock(jid: string) {
+		await this.raw.updateBlockStatus(jid, 'unblock')
 	}
 	async groupInfo(jid: string) {
 		return toGroupInfo(await this.raw.groupMetadata(jid))
@@ -272,8 +274,11 @@ export class BaileysEngine extends Engine {
 		if (ephemeral !== undefined) await this.raw.groupToggleEphemeral(jid, ephemeral)
 		if (approval !== undefined) await this.raw.groupJoinApprovalMode(jid, approval ? 'on' : 'off')
 	}
-	async groupInviteCode(jid: string, revoke = false) {
-		return (await (revoke ? this.raw.groupRevokeInvite(jid) : this.raw.groupInviteCode(jid))) ?? ''
+	async groupInviteCode(jid: string) {
+		return (await this.raw.groupInviteCode(jid)) ?? ''
+	}
+	async groupRevokeInvite(jid: string) {
+		return (await this.raw.groupRevokeInvite(jid)) ?? ''
 	}
 	async groupJoin(code: string) {
 		return (await this.raw.groupAcceptInvite(code)) ?? ''

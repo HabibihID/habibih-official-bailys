@@ -1,16 +1,17 @@
-import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
+import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WAMessageKey } from 'baileys';
 import type { WaClient } from 'zapo-js';
 import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
 export declare class ZapoEngine extends Engine {
     private readonly config;
     readonly name = "zapo";
     raw: WaClient;
+    private content;
     private store?;
     private stopping;
     private attempt;
     private rounds;
-    private timer?;
-    private watcher?;
+    private retryTimer?;
+    private dropWatcher?;
     /** Status terakhir yang sudah diumumkan. */
     private online;
     /** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
@@ -18,22 +19,24 @@ export declare class ZapoEngine extends Engine {
     constructor(config: EngineConfig);
     get me(): Me | undefined;
     get connected(): boolean;
+    private get databaseFile();
     start(): Promise<void>;
+    private openStore;
     private connect;
     private opened;
     private closed;
-    private bind;
+    private bindConnection;
+    private bindMessages;
+    private bindGroupsAndCalls;
     private release;
+    private releaseAndForget;
     stop(): Promise<void>;
     logout(): Promise<void>;
     requestPairingCode(phone: string, custom?: string): Promise<string>;
-    private load;
-    /** Isi postingan status grup. Bungkusnya harus dibuat sendiri karena zapo belum punya tipe khusus. */
-    private groupStatus;
-    private readonly prepareMedia;
-    /** Terjemahkan konten Baileys ke konten zapo. */
-    private convert;
     send(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage>;
+    private toZapoOptions;
+    private toQuote;
+    private reactInChannel;
     download(msg: WAMessage, maxBytes: number): Promise<Buffer<ArrayBufferLike>>;
     read(keys: WAMessageKey[]): Promise<void>;
     presence(state: Parameters<Engine['presence']>[0], jid?: string): Promise<void>;
@@ -45,7 +48,8 @@ export declare class ZapoEngine extends Engine {
         name?: string;
         about?: string;
     }): Promise<void>;
-    block(jid: string, blocked: boolean): Promise<void>;
+    block(jid: string): Promise<void>;
+    unblock(jid: string): Promise<void>;
     groupInfo(jid: string): Promise<GroupInfo>;
     groups(): Promise<GroupInfo[]>;
     groupCreate(name: string, members: string[]): Promise<GroupInfo>;
@@ -55,7 +59,8 @@ export declare class ZapoEngine extends Engine {
         status: number;
     }[]>;
     groupUpdate(jid: string, { name, desc, announce, locked, ephemeral, approval }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
-    groupInviteCode(jid: string, revoke?: boolean): Promise<string>;
+    groupInviteCode(jid: string): Promise<string>;
+    groupRevokeInvite(jid: string): Promise<string>;
     groupJoin(code: string): Promise<string>;
     groupLeave(jid: string): Promise<void>;
     groupRequests(jid: string): Promise<{
