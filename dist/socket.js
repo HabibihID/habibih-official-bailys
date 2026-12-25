@@ -1,6 +1,6 @@
 import makeBaileysSocket from 'baileys';
 import { sendAlbum } from './album.js';
-import { normalizeContent } from './content.js';
+import { normalizeContent, warnButtons } from './content.js';
 /** Pengganti langsung `makeWASocket` dari Baileys: semua fungsi asli tetap ada. */
 export const makeWASocket = (config) => {
     const sock = makeBaileysSocket(config);
@@ -11,7 +11,7 @@ export const makeWASocket = (config) => {
         const album = content?.album;
         if (Array.isArray(album))
             return (await sendAlbum(send, jid, album, content.caption, options))[0];
-        return send(jid, normalizeContent(content), options);
+        return send(jid, warnButtons(normalizeContent(content)), options);
     };
     return patched;
 };

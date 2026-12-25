@@ -1,4 +1,5 @@
 import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WAMessageContent, WAMessageKey } from 'baileys';
+import type { Agent } from 'node:http';
 import { SafeEmitter, type ILogger } from '../util.js';
 export type Me = {
     id: string;
@@ -70,6 +71,8 @@ export type EngineConfig = {
     maxLoginRounds: number;
     getMessage(key: WAMessageKey): WAMessage | undefined;
     getGroup(jid: string): GroupInfo | undefined;
+    /** Agent proxy untuk semua koneksi ke WhatsApp. */
+    agent?: Agent;
     /** Diteruskan langsung ke makeWASocket / WaClient. */
     options?: Record<string, unknown>;
 };
@@ -78,6 +81,8 @@ export declare abstract class Engine extends SafeEmitter<EngineEvents> {
     /** Objek asli: socket Baileys atau WaClient zapo. */
     abstract readonly raw: any;
     abstract readonly me: Me | undefined;
+    /** Siap mengirim saat ini juga. */
+    abstract readonly connected: boolean;
     abstract start(): Promise<void>;
     abstract stop(): Promise<void>;
     abstract logout(): Promise<void>;

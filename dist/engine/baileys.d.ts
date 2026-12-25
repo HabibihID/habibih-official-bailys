@@ -12,6 +12,7 @@ export declare class BaileysEngine extends Engine {
     private loginOffered;
     constructor(config: EngineConfig);
     get me(): Me | undefined;
+    get connected(): boolean;
     /** Sudah benar-benar tertaut? `creds.me` juga terisi saat pairing code baru diminta, jadi tidak cukup. */
     private get paired();
     private forgetPendingPairing;

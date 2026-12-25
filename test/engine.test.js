@@ -172,6 +172,34 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 		assert.match(text(await hello), /@6283333333333, selamat datang di \*Grup Tes\*/)
 	})
 
+	test('status grup: teks, gambar, video, audio, dan hapus', async () => {
+		const video = '/tmp/habibih-test.mp4'
+		for (const [kind, content] of [['extendedTextMessage', 'halo'], ['imageMessage', { image: png, caption: 'c' }], ['videoMessage', { video, caption: 'c' }], ['audioMessage', { audio: video }]]) {
+			const stanza = new Promise(r => { const off = bot.server.onCapturedStanza(s => s.tag === 'message' && (off(), r(s))) })
+			const [received, sent] = await Promise.all([peer.expectGroupMessage(GROUP, { timeoutMs: 10000, senderJid: `${BOT}:1@s.whatsapp.net` }), client.sendGroupStatus(GROUP, content)])
+			const post = received.message.groupStatusMessageV2.message[kind]
+			assert.ok(post, kind)
+			assert.equal(post.contextInfo.isGroupStatus, true)
+			if (typeof content === 'object' && content.caption) assert.equal(post.caption, 'c')
+			assert.equal((await stanza).content.find(n => n.tag === 'meta').attrs.is_group_status, 'true')
+			assert.equal(sent.isGroupStatus, true)
+		}
+		await assert.rejects(client.sendGroupStatus(USER, 'x'), /bukan grup/)
+	})
+
+	test('paket stiker, forward pesan sendiri, dan pesan terjadwal', async () => {
+		const pack = (await receive(() => client.send(USER, { stickerPack: { name: 'n', publisher: 'p', cover: png, stickers: [{ data: png, emojis: ['😀'] }] } }))).stickerPackMessage
+		assert.equal(pack.stickers.length, 1)
+		let sent
+		await receive(async () => { sent = await client.send(USER, { image: png, caption: 'asli' }) })
+		assert.equal((await receive(() => sent.forward(USER))).imageMessage.caption, 'asli')
+		// Server tiruan membalas dengan class "receipt"; WhatsApp asli memakai "message".
+		const send = bot.pipeline.sendStanza.bind(bot.pipeline)
+		bot.pipeline.sendStanza = n => send(n.tag === 'ack' && n.attrs.class === 'receipt' && engine === 'baileys' ? { ...n, attrs: { ...n.attrs, class: 'message' } } : n)
+		await client.send(USER, 'nanti', { scheduledTimestamp: new Date(Date.now() + 3_600_000) })
+		bot.pipeline.sendStanza = send
+	})
+
 	test('telepon masuk ditolak otomatis', async () => {
 		client.plugin(antiCall({ message: null }))
 		const rejected = bot.server.expectStanza({ tag: 'call' }, { timeoutMs: 10000 })
@@ -206,8 +234,27 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 		await answered
 	})
 
+	test('pesan saat koneksi putus ditahan, urut, dan tidak ganda', async () => {
+		const back = bot.server.waitForNextAuthenticatedPipeline(20000)
+		const stanzas = []
+		const off = bot.server.onCapturedStanza(s => s.tag === 'message' && stanzas.push(s))
+		bot.pipeline.config.connection.close(1011, 'tes')
+		await sleep(30)
+		const sent = await Promise.all([1, 2, 3, 4, 5].map(i => client.send(USER, `antre ${i}`)))
+		bot.pipeline = await back
+		peer.deps.pushStanza = node => bot.pipeline.sendStanza(node)
+		await sleep(200)
+		off()
+		const texts = []
+		for (const s of stanzas) texts.push(text((await peer.decryptStanza(s)).message))
+		// zapo mengirim ulang balasan lama yang belum sempat dikonfirmasi server; ID-nya sama, jadi tidak tampil ganda di HP.
+		assert.deepEqual(texts.filter(t => t.startsWith('antre')), [1, 2, 3, 4, 5].map(i => `antre ${i}`))
+		assert.equal(new Set(sent.map(s => s.id)).size, 5)
+	})
+
 	test('sesi tersimpan: nyala ulang tanpa QR', async () => {
 		await client.stop()
+		await assert.rejects(client.send(USER, 'x'), /dihentikan/)
 		const again = new Client({ engine, sessionsDir: bot.sessionsDir, printLogin: false, engineOptions: engineOptions(engine, bot.server) })
 		again.on('qr', () => assert.fail('tidak boleh minta QR lagi'))
 		const ready = once(again, 'ready')

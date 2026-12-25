@@ -1,11 +1,12 @@
 import {
-	buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive,
+	buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive, wrapGroupStatusMessage,
 	type AnyMessageContent, type InteractiveMediaPreparer, type MiscMessageGenerationOptions, type WAMessage, type WAMessageContent, type WAMessageKey
 } from 'baileys'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { WaClient, WaGroupMetadata, WaIncomingMessageEvent, WaSendMessageContent, WaSendMessageOptions } from 'zapo-js'
-import { bareJid, isGroup, isLid, isPn, loadMedia, sniffMime, type ILogger } from '../util.js'
+import { bareJid, isGroup, isLid, isPn, LimitedMap, loadMedia, sniffMime, type ILogger } from '../util.js'
+import { toImage, toSticker } from '../sticker.js'
 import { Engine, type CallInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
 
 type SendOptions = { -readonly [K in keyof WaSendMessageOptions]: WaSendMessageOptions[K] }
@@ -42,6 +43,8 @@ export class ZapoEngine extends Engine {
 	private attempt = 0
 	private rounds = 0
 	private timer?: NodeJS.Timeout
+	/** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
+	private readonly outgoing = new LimitedMap<string, WAMessageContent>(200)
 
 	constructor(private readonly config: EngineConfig) {
 		super()
@@ -52,12 +55,17 @@ export class ZapoEngine extends Engine {
 		return c?.meJid ? { id: bareJid(c.meJid), lid: c.meLid ? bareJid(c.meLid) : undefined, name: c.meDisplayName ?? undefined } : undefined
 	}
 
+	get connected(): boolean {
+		return !!this.raw?.getState().connected && !!this.me
+	}
+
 	async start() {
 		this.stopping = false
 		this.rounds = this.attempt = 0
 		const [zapo, sqlite] = await Promise.all([import('zapo-js'), import('@zapo-js/store-sqlite')]).catch(e => {
 			throw new Error('[habibih] mesin zapo butuh paket tambahan: npm i zapo-js @zapo-js/store-sqlite better-sqlite3', { cause: e })
 		})
+		const { agent } = this.config
 		await mkdir(this.config.dir, { recursive: true })
 		const db = 'sqlite' as const
 		const store = zapo.createStore({
@@ -66,7 +74,7 @@ export class ZapoEngine extends Engine {
 		})
 		this.store = store as any
 		this.raw = new zapo.WaClient(
-			{ history: { enabled: false }, recoverFromClientTooOld: true, ...this.config.options, store, sessionId: 'default' } as any,
+			{ history: { enabled: false }, recoverFromClientTooOld: true, ...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent } } : {}), ...this.config.options, store, sessionId: 'default' } as any,
 			adaptLogger(this.config.logger)
 		) as WaClient
 		this.bind(this.raw)
@@ -126,7 +134,9 @@ export class ZapoEngine extends Engine {
 			if (e.message) this.emit('message', toWAMessage(e))
 		})
 		client.on('message_send', e => {
-			if (e.id) this.emit('sent', { key: { remoteJid: e.to, id: e.id, fromMe: true }, message: e.message, messageTimestamp: Math.floor(Date.now() / 1000) } as unknown as WAMessage)
+			if (!e.id) return
+			this.outgoing.set(e.id, e.message as WAMessageContent)
+			this.emit('sent', { key: { remoteJid: e.to, id: e.id, fromMe: true }, message: e.message, messageTimestamp: Math.floor(Date.now() / 1000) } as unknown as WAMessage)
 		})
 		client.on('message_protocol', e => {
 			const p = e.protocolMessage
@@ -178,6 +188,22 @@ export class ZapoEngine extends Engine {
 		return this.raw.auth.requestPairingCode(phone, true, custom)
 	}
 
+	/** Isi postingan status grup. Bungkusnya harus dibuat sendiri karena zapo belum punya tipe khusus. */
+	private async groupStatus(c: any, options: MiscMessageGenerationOptions): Promise<WaSendMessageContent> {
+		let message: any
+		const kind = (['image', 'video', 'audio'] as const).find(k => c[k])
+		if (kind) {
+			const media = await loadMedia(c[kind])
+			const mimetype = c.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind]
+			const up = await this.raw.message.upload(media as any, { type: kind === 'audio' && c.ptt ? 'ptt' : kind, mimetype })
+			const extra = Object.fromEntries((['caption', 'seconds', 'ptt', 'gifPlayback', 'width', 'height'] as const).flatMap(k => (c[k] === undefined ? [] : [[k, c[k]]])))
+			message = { [`${kind}Message`]: { ...up, mimetype, ...extra } }
+		} else if (c.text !== undefined) {
+			message = await generateWAMessageContent({ text: c.text }, { logger: this.config.logger, backgroundColor: options.backgroundColor, font: options.font, upload: async () => { throw new Error('tidak dipakai') } })
+		} else throw new TypeError('[habibih] status grup di mesin zapo hanya mendukung teks, gambar, video, dan audio')
+		return wrapGroupStatusMessage(message) as any
+	}
+
 	private readonly prepareMedia: InteractiveMediaPreparer = async input => {
 		const kind = MEDIA_KINDS.find(k => k in input) as 'image' | 'video' | 'document'
 		const media = await loadMedia((input as any)[kind])
@@ -218,10 +244,12 @@ export class ZapoEngine extends Engine {
 		}
 		if (c.stickerPack) {
 			const { name, publisher, cover, stickers, packId, description } = c.stickerPack
+			const image = await loadMedia(cover)
 			return {
 				type: 'sticker-pack', name, publisher, stickerPackId: packId ?? crypto.randomUUID(), ...(description ? { packDescription: description } : {}),
-				trayIcon: { media: await loadMedia(cover), fileName: 'tray.png' },
-				stickers: await Promise.all(stickers.map(async (s: any, i: number) => ({ media: await loadMedia(s.data), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
+				trayIcon: { media: await toImage(image, 'png', 96), fileName: 'tray.png' },
+				coverThumbnail: await toImage(image, 'jpg', 252),
+				stickers: await Promise.all(stickers.map(async (s: any, i: number) => ({ media: await toSticker(await loadMedia(s.data)), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
 			} as any
 		}
 		const interactive = c.interactive ?? (c.replyButtons && replyButtonsToInteractive(c.replyButtons))
@@ -256,11 +284,14 @@ export class ZapoEngine extends Engine {
 		if (c.viewOnce) opts.viewOnce = true
 		if (c.mentions?.length) opts.mentions = c.mentions
 		if (c.mentionAll || c.contextInfo) opts.contextInfo = { raw: { ...c.contextInfo, ...(c.mentionAll ? { nonJidMentions: 1 } : {}) } }
-		const converted = await this.convert(jid, c, opts)
+		if (options.groupStatus) opts.customNodes = [{ tag: 'meta', attrs: { is_group_status: 'true' } }]
+		const converted = options.groupStatus && !c.delete && !c.react ? await this.groupStatus(c, options) : await this.convert(jid, c, opts)
 		const result = jid === 'status@broadcast'
 			? await this.raw.status.send({ content: converted, recipients: options.statusJidList ?? [], options: opts })
 			: await this.raw.message.send(jid, converted, opts)
-		return { key: { remoteJid: jid, id: result.id, fromMe: true }, messageTimestamp: Math.floor(Date.now() / 1000) } as WAMessage
+		const message = this.outgoing.get(result.id)
+		this.outgoing.delete(result.id)
+		return { key: { remoteJid: jid, id: result.id, fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) } as WAMessage
 	}
 	async download(msg: WAMessage) {
 		return Buffer.from(await this.raw.message.downloadBytes(msg.message as any))

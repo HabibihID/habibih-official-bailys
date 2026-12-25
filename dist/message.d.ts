@@ -32,6 +32,8 @@ export declare class Message {
     get fromMe(): boolean;
     get isGroup(): boolean;
     get isStatus(): boolean;
+    /** Postingan status grup (atau reaksi/hapus untuk status grup), bukan chat biasa. */
+    get isGroupStatus(): boolean;
     get isChannel(): boolean;
     /** JID pengirim persis seperti dipakai WhatsApp di chat ini (bisa `@lid`). Aman untuk mention & kick. */
     get sender(): string;
@@ -48,6 +50,7 @@ export declare class Message {
     get quoted(): Message | null;
     /** Orang yang dituju command: mention, pengirim pesan yang dibalas, atau nomor di argumen. */
     get targets(): string[];
+    private get statusOptions();
     /** Balas sambil mengutip pesan ini. Terima teks atau konten apa pun (tombol, gambar, list…). */
     reply(content: FriendlyContent, options?: SendOptions): Promise<Message>;
     /** Kirim ke chat ini tanpa mengutip. */

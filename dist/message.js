@@ -1,4 +1,4 @@
-import { getContentType, getInteractiveResponse, normalizeMessageContent } from 'baileys';
+import { getContentType, getInteractiveResponse, isGroupStatusMessage, normalizeMessageContent } from 'baileys';
 import { bareJid, isGroup, isPn, jidUser, normalizePhone } from './util.js';
 const MEDIA_TYPES = {
     imageMessage: 'image', videoMessage: 'video', ptvMessage: 'video', audioMessage: 'audio', documentMessage: 'document', stickerMessage: 'sticker'
@@ -47,6 +47,8 @@ export class Message {
     get fromMe() { return !!this.raw.key.fromMe; }
     get isGroup() { return isGroup(this.chat); }
     get isStatus() { return this.chat === 'status@broadcast'; }
+    /** Postingan status grup (atau reaksi/hapus untuk status grup), bukan chat biasa. */
+    get isGroupStatus() { return isGroupStatusMessage(this.raw); }
     get isChannel() { return this.chat.endsWith('@newsletter'); }
     /** JID pengirim persis seperti dipakai WhatsApp di chat ini (bisa `@lid`). Aman untuk mention & kick. */
     get sender() {
@@ -105,6 +107,7 @@ export class Message {
             }
         });
     }
+    get statusOptions() { return this.isGroupStatus ? { groupStatus: true } : {}; }
     /** Balas sambil mengutip pesan ini. Terima teks atau konten apa pun (tombol, gambar, list…). */
     reply(content, options = {}) {
         return this.client.send(this.chat, content, { quoted: this, ...options });
@@ -115,21 +118,21 @@ export class Message {
     }
     /** Beri reaksi emoji. String kosong menghapus reaksi. */
     async react(emoji) {
-        await this.client.engine.send(this.chat, { react: { text: emoji, key: this.key } });
+        await this.client.deliver(this.chat, { react: { text: emoji, key: this.key } }, this.statusOptions);
     }
     /** Hapus untuk semua orang. Pesan orang lain butuh bot jadi admin grup. */
     async delete() {
-        await this.client.engine.send(this.chat, { delete: this.key });
+        await this.client.deliver(this.chat, { delete: this.key }, this.statusOptions);
     }
     /** Edit pesan milik bot sendiri. */
     async edit(text) {
-        await this.client.engine.send(this.chat, { text, edit: this.key });
+        await this.client.deliver(this.chat, { text, edit: this.key });
     }
     forward(jid) {
         return this.client.send(jid, { forward: this.raw });
     }
     async pin(seconds = 86400) {
-        await this.client.engine.send(this.chat, { pin: this.key, type: 1, time: seconds });
+        await this.client.deliver(this.chat, { pin: this.key, type: 1, time: seconds });
     }
     /** Unduh media pesan ini, atau media dari pesan yang dibalas. */
     download() {

@@ -7,6 +7,8 @@ export default {
 	phone: '',
 	// Opsional: kode sendiri, tepat 8 huruf/angka. Kosongkan untuk acak.
 	pairingCode: '',
+	// Kosongkan bila server tersambung langsung ke internet. Contoh: 'http://user:pass@host:8080'
+	proxy: process.env.BOT_PROXY ?? '',
 	prefix: ['.', '!', '/', '#'],
 	sticker: { pack: 'Bot Habibih', author: 'habibih' },
 	// Command .ai memakai API apa pun yang formatnya kompatibel dengan OpenAI. Isi lewat environment variable.

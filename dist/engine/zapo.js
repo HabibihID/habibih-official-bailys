@@ -1,7 +1,8 @@
-import { buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive } from 'baileys';
+import { buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive, wrapGroupStatusMessage } from 'baileys';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bareJid, isGroup, isLid, isPn, loadMedia, sniffMime } from '../util.js';
+import { bareJid, isGroup, isLid, isPn, LimitedMap, loadMedia, sniffMime } from '../util.js';
+import { toImage, toSticker } from '../sticker.js';
 import { Engine } from './types.js';
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
 const DEFAULT_MIME = { image: 'image/jpeg', video: 'video/mp4', audio: 'audio/mpeg', document: 'application/octet-stream', sticker: 'image/webp' };
@@ -31,6 +32,8 @@ export class ZapoEngine extends Engine {
     attempt = 0;
     rounds = 0;
     timer;
+    /** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
+    outgoing = new LimitedMap(200);
     constructor(config) {
         super();
         this.config = config;
@@ -39,12 +42,16 @@ export class ZapoEngine extends Engine {
         const c = this.raw?.getCredentials();
         return c?.meJid ? { id: bareJid(c.meJid), lid: c.meLid ? bareJid(c.meLid) : undefined, name: c.meDisplayName ?? undefined } : undefined;
     }
+    get connected() {
+        return !!this.raw?.getState().connected && !!this.me;
+    }
     async start() {
         this.stopping = false;
         this.rounds = this.attempt = 0;
         const [zapo, sqlite] = await Promise.all([import('zapo-js'), import('@zapo-js/store-sqlite')]).catch(e => {
             throw new Error('[habibih] mesin zapo butuh paket tambahan: npm i zapo-js @zapo-js/store-sqlite better-sqlite3', { cause: e });
         });
+        const { agent } = this.config;
         await mkdir(this.config.dir, { recursive: true });
         const db = 'sqlite';
         const store = zapo.createStore({
@@ -52,7 +59,7 @@ export class ZapoEngine extends Engine {
             providers: { auth: db, signal: db, preKey: db, session: db, identity: db, senderKey: db, appState: db, privacyToken: db, messages: 'none', threads: 'none', contacts: 'none' }
         });
         this.store = store;
-        this.raw = new zapo.WaClient({ history: { enabled: false }, recoverFromClientTooOld: true, ...this.config.options, store, sessionId: 'default' }, adaptLogger(this.config.logger));
+        this.raw = new zapo.WaClient({ history: { enabled: false }, recoverFromClientTooOld: true, ...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent } } : {}), ...this.config.options, store, sessionId: 'default' }, adaptLogger(this.config.logger));
         this.bind(this.raw);
         this.connect();
     }
@@ -113,8 +120,10 @@ export class ZapoEngine extends Engine {
                 this.emit('message', toWAMessage(e));
         });
         client.on('message_send', e => {
-            if (e.id)
-                this.emit('sent', { key: { remoteJid: e.to, id: e.id, fromMe: true }, message: e.message, messageTimestamp: Math.floor(Date.now() / 1000) });
+            if (!e.id)
+                return;
+            this.outgoing.set(e.id, e.message);
+            this.emit('sent', { key: { remoteJid: e.to, id: e.id, fromMe: true }, message: e.message, messageTimestamp: Math.floor(Date.now() / 1000) });
         });
         client.on('message_protocol', e => {
             const p = e.protocolMessage;
@@ -174,6 +183,24 @@ export class ZapoEngine extends Engine {
     requestPairingCode(phone, custom) {
         return this.raw.auth.requestPairingCode(phone, true, custom);
     }
+    /** Isi postingan status grup. Bungkusnya harus dibuat sendiri karena zapo belum punya tipe khusus. */
+    async groupStatus(c, options) {
+        let message;
+        const kind = ['image', 'video', 'audio'].find(k => c[k]);
+        if (kind) {
+            const media = await loadMedia(c[kind]);
+            const mimetype = c.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
+            const up = await this.raw.message.upload(media, { type: kind === 'audio' && c.ptt ? 'ptt' : kind, mimetype });
+            const extra = Object.fromEntries(['caption', 'seconds', 'ptt', 'gifPlayback', 'width', 'height'].flatMap(k => (c[k] === undefined ? [] : [[k, c[k]]])));
+            message = { [`${kind}Message`]: { ...up, mimetype, ...extra } };
+        }
+        else if (c.text !== undefined) {
+            message = await generateWAMessageContent({ text: c.text }, { logger: this.config.logger, backgroundColor: options.backgroundColor, font: options.font, upload: async () => { throw new Error('tidak dipakai'); } });
+        }
+        else
+            throw new TypeError('[habibih] status grup di mesin zapo hanya mendukung teks, gambar, video, dan audio');
+        return wrapGroupStatusMessage(message);
+    }
     prepareMedia = async (input) => {
         const kind = MEDIA_KINDS.find(k => k in input);
         const media = await loadMedia(input[kind]);
@@ -221,10 +248,12 @@ export class ZapoEngine extends Engine {
         }
         if (c.stickerPack) {
             const { name, publisher, cover, stickers, packId, description } = c.stickerPack;
+            const image = await loadMedia(cover);
             return {
                 type: 'sticker-pack', name, publisher, stickerPackId: packId ?? crypto.randomUUID(), ...(description ? { packDescription: description } : {}),
-                trayIcon: { media: await loadMedia(cover), fileName: 'tray.png' },
-                stickers: await Promise.all(stickers.map(async (s, i) => ({ media: await loadMedia(s.data), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
+                trayIcon: { media: await toImage(image, 'png', 96), fileName: 'tray.png' },
+                coverThumbnail: await toImage(image, 'jpg', 252),
+                stickers: await Promise.all(stickers.map(async (s, i) => ({ media: await toSticker(await loadMedia(s.data)), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
             };
         }
         const interactive = c.interactive ?? (c.replyButtons && replyButtonsToInteractive(c.replyButtons));
@@ -265,11 +294,15 @@ export class ZapoEngine extends Engine {
             opts.mentions = c.mentions;
         if (c.mentionAll || c.contextInfo)
             opts.contextInfo = { raw: { ...c.contextInfo, ...(c.mentionAll ? { nonJidMentions: 1 } : {}) } };
-        const converted = await this.convert(jid, c, opts);
+        if (options.groupStatus)
+            opts.customNodes = [{ tag: 'meta', attrs: { is_group_status: 'true' } }];
+        const converted = options.groupStatus && !c.delete && !c.react ? await this.groupStatus(c, options) : await this.convert(jid, c, opts);
         const result = jid === 'status@broadcast'
             ? await this.raw.status.send({ content: converted, recipients: options.statusJidList ?? [], options: opts })
             : await this.raw.message.send(jid, converted, opts);
-        return { key: { remoteJid: jid, id: result.id, fromMe: true }, messageTimestamp: Math.floor(Date.now() / 1000) };
+        const message = this.outgoing.get(result.id);
+        this.outgoing.delete(result.id);
+        return { key: { remoteJid: jid, id: result.id, fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) };
     }
     async download(msg) {
         return Buffer.from(await this.raw.message.downloadBytes(msg.message));

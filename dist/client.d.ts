@@ -1,4 +1,4 @@
-import type { WAMessageKey } from 'baileys';
+import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
 import { type AlbumItem } from './album.js';
 import { CommandRouter, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js';
 import { type FriendlyContent, type MediaInput } from './content.js';
@@ -33,6 +33,10 @@ export type ClientOptions = {
     autoRead?: boolean;
     /** Ganti kalimat bawaan (khusus admin, cooldown, dll). `error: ''` mematikan balasan error. */
     replies?: Partial<Replies>;
+    /** Alamat proxy, mis. `http://user:pass@host:8080` atau `socks5h://host:1080`. Kosongkan bila server tersambung langsung. */
+    proxy?: string;
+    /** Berapa lama pesan ditahan saat koneksi putus sebelum dianggap gagal (ms). Default 60000, 0 = langsung gagal. */
+    queueTimeout?: number;
     /** Logger pino untuk log internal. Default senyap. */
     logger?: ILogger;
     /** Opsi tambahan yang diteruskan ke `makeWASocket` atau `WaClient`. */
@@ -105,6 +109,11 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     private readonly groupPending;
     private readonly waiters;
     private readonly watchers;
+    /** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
+    private readonly queue;
+    private queueTimer?;
+    /** Alasan koneksi berhenti untuk seterusnya, bila ada. */
+    private halted?;
     constructor(options?: ClientOptions);
     get me(): Me | undefined;
     /** @internal */
@@ -135,6 +144,16 @@ export declare class Client extends SafeEmitter<ClientEvents> {
         watch?: boolean;
     }): Promise<number>;
     isOwner(m: Message): boolean;
+    private halt;
+    /** Selesai begitu koneksi siap. Yang menunggu lebih dulu juga dilayani lebih dulu. */
+    private whenConnected;
+    private drain;
+    /**
+     * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
+     * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
+     * @internal
+     */
+    deliver(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage | undefined>;
     /** Kirim apa pun. `jid` boleh nomor biasa (`628…`) atau JID. */
     send(jid: string, content: FriendlyContent, options?: SendOptions): Promise<Message>;
     /** Audio tanpa mimetype yang benar tidak bisa diputar di HP, jadi dideteksi (dan voice note dikonversi) di sini. */
@@ -147,6 +166,8 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     sendSticker(jid: string, media: MediaInput, { pack, author, emojis, crop, ...options }?: SendOptions & StickerOptions): Promise<Message>;
     /** Posting status/story ke daftar kontak yang boleh melihat. */
     sendStatus(content: FriendlyContent, viewers: string[], options?: SendOptions): Promise<Message>;
+    /** Posting status/story di grup. Terima teks, gambar, video, atau audio; tampil di lingkaran status grup, bukan di chat. */
+    sendGroupStatus(group: string, content: FriendlyContent, options?: SendOptions): Promise<Message>;
     /** Cek nomor terdaftar di WhatsApp. Hasil JID atau `null`. */
     exists(phone: string): Promise<string | null>;
     /** URL foto profil, atau `undefined` bila disembunyikan. */

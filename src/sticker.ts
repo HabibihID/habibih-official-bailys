@@ -110,6 +110,14 @@ export const toSticker = async (media: MediaInput, options: StickerOptions = {})
 	return addStickerMetadata(webp, options)
 }
 
+/** Gambar apa pun → PNG / JPEG berukuran kotak. @internal */
+export const toImage = async (input: Buffer, format: 'png' | 'jpg', size: number): Promise<Buffer> => {
+	const sharp = await loadSharp()
+	if (!sharp) return convert(input, `out.${format}`, ['-frames:v', '1', '-vf', `scale=${size}:${size}`])
+	const image = sharp(input).resize(size, size, { fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 0 } })
+	return format === 'png' ? image.png().toBuffer() : image.flatten({ background: '#fff' }).jpeg({ quality: 80 }).toBuffer()
+}
+
 /** Stiker diam → PNG. */
 export const stickerToImage = async (media: MediaInput): Promise<Buffer> => {
 	const input = await loadMedia(media)

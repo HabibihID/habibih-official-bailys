@@ -156,6 +156,32 @@ const vcard = (c) => {
         vcard: ['BEGIN:VCARD', 'VERSION:3.0', `FN:${clean(c.name)}`, ...(c.org ? [`ORG:${clean(c.org)};`] : []), `TEL;type=CELL;type=VOICE;waid=${phone}:+${phone}`, 'END:VCARD'].join('\n')
     };
 };
+const MAX_CTA = 3;
+const warned = new Set();
+/** Masalah tombol yang membuat pesan tidak tampil di sebagian perangkat, atau `undefined`. */
+export const buttonProblem = (content) => {
+    const { interactive } = content;
+    const sets = interactive?.carousel ? interactive.carousel.cards.map(card => card.buttons) : [interactive?.nativeFlow?.buttons ?? []];
+    for (const buttons of sets) {
+        const quick = buttons.filter(isQuickReply).length;
+        if (quick && quick < buttons.length)
+            return 'tombol balasan dicampur dengan tombol link/salin/telepon; WhatsApp Web tidak menampilkannya. Pisahkan jadi dua pesan.';
+        if (!quick && buttons.length > MAX_CTA)
+            return `ada ${buttons.length} tombol link/salin/telepon; lebih dari ${MAX_CTA} tidak tampil di sebagian perangkat.`;
+        if (buttons.some(isSelect))
+            return 'tombol daftar (single_select) tidak tampil di iPhone dan WhatsApp Web. Kirim { sections } tanpa gambar atau tombol lain.';
+    }
+    return undefined;
+};
+/** Tulis peringatan di terminal, sekali untuk tiap jenis masalah. */
+export const warnButtons = (content) => {
+    const problem = buttonProblem(content);
+    if (problem && !warned.has(problem)) {
+        warned.add(problem);
+        console.warn(`[habibih] Peringatan: ${problem}`);
+    }
+    return content;
+};
 /**
  * Ubah konten gaya santai / gaya fork lama menjadi konten resmi Baileys.
  * Konten yang sudah resmi diteruskan apa adanya.

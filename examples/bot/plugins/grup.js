@@ -33,6 +33,20 @@ export default [
 	{ ...base, name: 'hapus', description: 'Hapus pesan yang dibalas', run: m => m.quoted ? m.quoted.delete() : m.reply('Balas pesan yang mau dihapus.') },
 	{ ...base, name: ['hidetag', 'h'], botAdmin: false, description: 'Mention semua anggota', cooldown: 10, minArgs: 1, run: (m, client) => client.group(m.chat).hideTag(m.query) },
 	{
+		...base, name: ['swgrup', 'swgc'], botAdmin: false, loading: '⏳', usage: '<teks>',
+		description: 'Upload status grup (teks, gambar, video, audio)',
+		run: async (m, client) => {
+			const source = m.isMedia ? m : m.quoted?.isMedia ? m.quoted : null
+			if (source && ['image', 'video', 'audio'].includes(source.type)) {
+				const media = { [source.type]: await source.download(), mimetype: source.mimetype }
+				if (source.type !== 'audio') media.caption = m.query || (source === m ? '' : source.text)
+				await client.sendGroupStatus(m.chat, media)
+			} else if (m.query || m.quoted?.text) await client.sendGroupStatus(m.chat, m.query || m.quoted.text, { backgroundColor: '#075E54' })
+			else return m.reply(`Kirim atau balas gambar/video/audio dengan ${m.prefix}${m.command}, atau tulis ${m.prefix}${m.command} <teks>`)
+			await m.reply('Status grup terkirim.')
+		}
+	},
+	{
 		name: 'infogrup', category: 'Grup', group: true, description: 'Info grup ini',
 		run: async (m, client) => {
 			const g = await client.groupInfo(m.chat)

@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pino } from 'pino';
+import { generateMessageIDV2 } from 'baileys';
 import { sendAlbum } from './album.js';
 import { CommandRouter, defaultReplies } from './commands.js';
-import { normalizeContent } from './content.js';
+import { normalizeContent, warnButtons } from './content.js';
 import { BaileysEngine } from './engine/baileys.js';
 import { Message } from './message.js';
+import { createProxyAgent } from './proxy.js';
 import { toSticker, toVoiceNote } from './sticker.js';
-import { bareJid, LimitedMap, loadMedia, normalizePhone, SafeEmitter, sniffMime, toJid } from './util.js';
+import { bareJid, isGroup, LimitedMap, loadMedia, normalizePhone, SafeEmitter, sleep, sniffMime, toJid } from './util.js';
 const MINUTE = 60_000;
 /** Isi yang bukan pesan chat; reaksi, vote, hapus, dan edit punya event sendiri. */
 const NOT_CHAT = new Set(['unknown', 'senderKeyDistribution', 'protocol', 'reaction', 'encReaction', 'pollUpdate', 'keepInChat', 'pinInChat', 'secretEncrypted', 'encEventResponse', 'messageContextInfo']);
@@ -23,6 +25,11 @@ export class Client extends SafeEmitter {
     groupPending = new Map();
     waiters = new Map();
     watchers = [];
+    /** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
+    queue = [];
+    queueTimer;
+    /** Alasan koneksi berhenti untuk seterusnya, bila ada. */
+    halted = 'client.start() belum dipanggil';
     constructor(options = {}) {
         super();
         if (options.phone)
@@ -54,16 +61,18 @@ export class Client extends SafeEmitter {
     /** Mulai koneksi. Selesai begitu proses login berjalan; tunggu event `ready` atau `waitReady()`. */
     async start() {
         await this.engine?.stop();
-        const { session = 'main', sessionsDir = './sessions', engine = 'baileys', logger, phone, maxLoginRounds = 5, engineOptions } = this.options;
+        const { session = 'main', sessionsDir = './sessions', engine = 'baileys', logger, phone, proxy, maxLoginRounds = 5, engineOptions } = this.options;
         const config = {
             dir: join(sessionsDir, session),
             logger: logger ?? pino({ level: 'silent' }),
             usePairingCode: !!phone, maxLoginRounds, options: engineOptions,
+            agent: proxy ? await createProxyAgent(proxy) : undefined,
             getMessage: (key) => this.seen.get(key.id ?? ''),
             getGroup: (jid) => this.freshGroup(jid)
         };
         this.engine = engine === 'zapo' ? new (await import('./engine/zapo.js')).ZapoEngine(config) : new BaileysEngine(config);
         this.bind(this.engine);
+        this.halted = undefined;
         await this.engine.start();
         return this;
     }
@@ -86,6 +95,7 @@ export class Client extends SafeEmitter {
         this.watchers.splice(0).forEach(w => w.close());
         for (const resolve of [...this.waiters.values()])
             resolve(null);
+        this.halt('bot dihentikan');
         await this.engine?.stop();
     }
     /** Keluar dari perangkat tertaut dan hapus sesi. */
@@ -108,8 +118,15 @@ export class Client extends SafeEmitter {
         });
         engine.on('connecting', () => void this.emit('connecting'));
         engine.on('open', me => void this.emit('ready', me));
-        engine.on('close', info => void this.emit('close', info));
-        engine.on('logout', () => void this.emit('logout'));
+        engine.on('close', info => {
+            if (!info.willReconnect)
+                this.halt(`koneksi berhenti (${info.reason})`);
+            this.emit('close', info);
+        });
+        engine.on('logout', () => {
+            this.halt('perangkat sudah logout');
+            this.emit('logout');
+        });
         engine.on('error', e => this.reportError(e, 'engine'));
         engine.onListenerError = (e, event) => this.reportError(e, `engine ${event}`);
         engine.on('sent', msg => void this.seen.set(msg.key.id ?? '', msg));
@@ -212,12 +229,63 @@ export class Client extends SafeEmitter {
         return (m.fromMe && !!this.options.self) || (!!m.phone && this.owners.has(m.phone)) || this.owners.has(m.sender);
     }
     // ── Kirim ──────────────────────────────────────────────────
+    halt(reason) {
+        this.halted ??= reason;
+        for (const q of this.queue.splice(0))
+            q.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`));
+    }
+    /** Selesai begitu koneksi siap. Yang menunggu lebih dulu juga dilayani lebih dulu. */
+    whenConnected(deadline) {
+        if (this.halted)
+            return Promise.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`));
+        if (this.engine.connected && !this.queue.length)
+            return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            this.queue.push({ deadline, resolve, reject });
+            this.queueTimer ??= setInterval(() => this.drain(), 50);
+        });
+    }
+    drain() {
+        if (this.engine.connected)
+            for (const q of this.queue.splice(0))
+                q.resolve();
+        const now = Date.now();
+        for (let i = this.queue.length - 1; i >= 0; i--) {
+            if (this.queue[i].deadline <= now)
+                this.queue.splice(i, 1)[0].reject(new Error('[habibih] pesan tidak terkirim: koneksi belum pulih sampai batas waktu'));
+        }
+        if (this.queue.length)
+            return;
+        clearInterval(this.queueTimer);
+        this.queueTimer = undefined;
+    }
+    /**
+     * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
+     * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
+     * @internal
+     */
+    async deliver(jid, content, options = {}) {
+        const deadline = Date.now() + (this.options.queueTimeout ?? MINUTE);
+        let messageId = options.messageId;
+        for (;;) {
+            await this.whenConnected(deadline);
+            messageId ??= generateMessageIDV2(this.me?.id);
+            try {
+                return await this.engine.send(jid, content, { ...options, messageId });
+            }
+            catch (e) {
+                await sleep(20);
+                if (this.engine.connected || this.halted || Date.now() >= deadline)
+                    throw e;
+            }
+        }
+    }
     /** Kirim apa pun. `jid` boleh nomor biasa (`628…`) atau JID. */
     async send(jid, content, options = {}) {
         const to = toJid(jid);
         const { quoted, ...rest } = options;
-        const ready = await this.prepare(normalizeContent(content));
-        const sent = await this.engine.send(to, ready, { ...rest, ...(quoted ? { quoted: quoted instanceof Message ? quoted.raw : quoted } : {}) });
+        const ready = await this.prepare(warnButtons(normalizeContent(content)));
+        const sent = await this.deliver(to, ready, { ...rest, ...(quoted ? { quoted: quoted instanceof Message ? quoted.raw : quoted } : {}) });
         return new Message(this, sent ?? { key: { remoteJid: to, id: randomUUID(), fromMe: true } });
     }
     /** Audio tanpa mimetype yang benar tidak bisa diputar di HP, jadi dideteksi (dan voice note dikonversi) di sini. */
@@ -236,7 +304,7 @@ export class Client extends SafeEmitter {
     /** Beberapa foto/video dalam satu album. */
     async sendAlbum(jid, items, { caption, ...options } = {}) {
         const { quoted, ...rest } = options;
-        const sent = await sendAlbum((to, c, o) => this.engine.send(to, c, o), toJid(jid), items, caption, { ...rest, ...(quoted ? { quoted: quoted instanceof Message ? quoted.raw : quoted } : {}) });
+        const sent = await sendAlbum((to, c, o) => this.deliver(to, c, o), toJid(jid), items, caption, { ...rest, ...(quoted ? { quoted: quoted instanceof Message ? quoted.raw : quoted } : {}) });
         return sent.filter(s => !!s).map(s => new Message(this, s));
     }
     /** Gambar / GIF / video pendek → stiker, lengkap dengan nama pack dan author. */
@@ -246,6 +314,12 @@ export class Client extends SafeEmitter {
     /** Posting status/story ke daftar kontak yang boleh melihat. */
     sendStatus(content, viewers, options = {}) {
         return this.send('status@broadcast', content, { ...options, broadcast: true, statusJidList: viewers.map(toJid) });
+    }
+    /** Posting status/story di grup. Terima teks, gambar, video, atau audio; tampil di lingkaran status grup, bukan di chat. */
+    async sendGroupStatus(group, content, options = {}) {
+        if (!isGroup(group))
+            throw new TypeError(`[habibih] "${group}" bukan grup`);
+        return this.send(group, content, { ...options, groupStatus: true });
     }
     /** Cek nomor terdaftar di WhatsApp. Hasil JID atau `null`. */
     exists(phone) {

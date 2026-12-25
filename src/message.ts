@@ -1,5 +1,5 @@
 import {
-	getContentType, getInteractiveResponse, normalizeMessageContent,
+	getContentType, getInteractiveResponse, isGroupStatusMessage, normalizeMessageContent,
 	type InteractiveResponse, type MiscMessageGenerationOptions, type WAMessage, type WAMessageContent, type WAMessageKey
 } from 'baileys'
 import type { Client } from './client.js'
@@ -54,6 +54,8 @@ export class Message {
 	get fromMe(): boolean { return !!this.raw.key.fromMe }
 	get isGroup(): boolean { return isGroup(this.chat) }
 	get isStatus(): boolean { return this.chat === 'status@broadcast' }
+	/** Postingan status grup (atau reaksi/hapus untuk status grup), bukan chat biasa. */
+	get isGroupStatus(): boolean { return isGroupStatusMessage(this.raw) }
 	get isChannel(): boolean { return this.chat.endsWith('@newsletter') }
 	/** JID pengirim persis seperti dipakai WhatsApp di chat ini (bisa `@lid`). Aman untuk mention & kick. */
 	get sender(): string {
@@ -108,6 +110,8 @@ export class Message {
 		})
 	}
 
+	private get statusOptions() { return this.isGroupStatus ? { groupStatus: true } : {} }
+
 	/** Balas sambil mengutip pesan ini. Terima teks atau konten apa pun (tombol, gambar, list…). */
 	reply(content: FriendlyContent, options: SendOptions = {}): Promise<Message> {
 		return this.client.send(this.chat, content, { quoted: this, ...options })
@@ -118,21 +122,21 @@ export class Message {
 	}
 	/** Beri reaksi emoji. String kosong menghapus reaksi. */
 	async react(emoji: string): Promise<void> {
-		await this.client.engine.send(this.chat, { react: { text: emoji, key: this.key } })
+		await this.client.deliver(this.chat, { react: { text: emoji, key: this.key } }, this.statusOptions)
 	}
 	/** Hapus untuk semua orang. Pesan orang lain butuh bot jadi admin grup. */
 	async delete(): Promise<void> {
-		await this.client.engine.send(this.chat, { delete: this.key })
+		await this.client.deliver(this.chat, { delete: this.key }, this.statusOptions)
 	}
 	/** Edit pesan milik bot sendiri. */
 	async edit(text: string): Promise<void> {
-		await this.client.engine.send(this.chat, { text, edit: this.key })
+		await this.client.deliver(this.chat, { text, edit: this.key })
 	}
 	forward(jid: string): Promise<Message> {
 		return this.client.send(jid, { forward: this.raw })
 	}
 	async pin(seconds: 86400 | 604800 | 2592000 = 86400): Promise<void> {
-		await this.client.engine.send(this.chat, { pin: this.key, type: 1, time: seconds })
+		await this.client.deliver(this.chat, { pin: this.key, type: 1, time: seconds })
 	}
 	/** Unduh media pesan ini, atau media dari pesan yang dibalas. */
 	download(): Promise<Buffer> {

@@ -10,7 +10,8 @@ const client = new Client({
 	owner: config.owner,
 	prefix: config.prefix,
 	phone: config.phone || undefined,
-	pairingCode: config.pairingCode || undefined
+	pairingCode: config.pairingCode || undefined,
+	proxy: config.proxy || undefined
 	// engine: 'zapo',   // butuh: npm i zapo-js @zapo-js/store-sqlite better-sqlite3
 })
 

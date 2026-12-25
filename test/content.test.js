@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import sharp from 'sharp'
+import { buttonProblem } from '../dist/content.js'
 import { addStickerMetadata, normalizeContent, normalizePhone, stickerToImage, toSticker, toVoiceNote, ffmpeg, sniffMime } from '../dist/index.js'
 
 const buttons = c => normalizeContent(c).interactive.nativeFlow.buttons
@@ -58,4 +59,13 @@ test('stiker: gambar, transparan, video, metadata', async () => {
 	assert.ok((await sharp(moving, { animated: true }).metadata()).pages > 5)
 	assert.ok(moving.length <= 1_010_000)
 	assert.equal(sniffMime(await toVoiceNote('/tmp/habibih-test.mp4')), 'audio/ogg; codecs=opus')
+})
+test('peringatan tombol yang berisiko tidak tampil', () => {
+	const problem = buttons => buttonProblem(normalizeContent({ text: 'x', buttons }))
+	const link = { text: 'W', url: 'https://a.id' }
+	assert.match(problem(['A', link]), /dicampur/)
+	assert.match(problem([link, link, link, link]), /4 tombol/)
+	assert.equal(problem(['A', 'B', 'C', 'D']), undefined)
+	assert.equal(problem([link, { text: 'S', copy: '1' }]), undefined)
+	assert.equal(buttonProblem({ text: 'biasa' }), undefined)
 })

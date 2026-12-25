@@ -32,6 +32,9 @@ export class BaileysEngine extends Engine {
         const user = this.raw?.user;
         return user?.id ? { id: bareJid(user.id), lid: user.lid ? bareJid(user.lid) : undefined, name: user.name } : undefined;
     }
+    get connected() {
+        return this.raw?.getStatus() === 'open' && !!this.me;
+    }
     /** Sudah benar-benar tertaut? `creds.me` juga terisi saat pairing code baru diminta, jadi tidak cukup. */
     get paired() {
         return !!this.auth?.state.creds.account;
@@ -64,7 +67,7 @@ export class BaileysEngine extends Engine {
         this.auth = await openAuth(this.config.dir);
         this.forgetPendingPairing();
         const { state } = this.auth;
-        const { logger, getMessage, getGroup, options } = this.config;
+        const { logger, getMessage, getGroup, agent, options } = this.config;
         const sock = makeWASocket({
             logger,
             syncFullHistory: false,
@@ -73,6 +76,7 @@ export class BaileysEngine extends Engine {
             markOnlineOnConnect: false,
             getMessage: async (key) => getMessage(key)?.message ?? undefined,
             cachedGroupMetadata: async (jid) => getGroup(jid)?.raw,
+            ...(agent ? { agent: agent, fetchAgent: agent, options: { agent: agent } } : {}),
             ...options,
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
             autoConnect: false,

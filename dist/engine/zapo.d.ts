@@ -10,8 +10,11 @@ export declare class ZapoEngine extends Engine {
     private attempt;
     private rounds;
     private timer?;
+    /** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
+    private readonly outgoing;
     constructor(config: EngineConfig);
     get me(): Me | undefined;
+    get connected(): boolean;
     start(): Promise<void>;
     private connect;
     private closed;
@@ -20,6 +23,8 @@ export declare class ZapoEngine extends Engine {
     stop(): Promise<void>;
     logout(): Promise<void>;
     requestPairingCode(phone: string, custom?: string): Promise<string>;
+    /** Isi postingan status grup. Bungkusnya harus dibuat sendiri karena zapo belum punya tipe khusus. */
+    private groupStatus;
     private readonly prepareMedia;
     /** Terjemahkan konten Baileys ke konten zapo. */
     private convert;

@@ -163,6 +163,10 @@ export type FriendlyContent = string | AnyMessageContent | ButtonsContent | List
 export declare const toMedia: (input: MediaInput) => WAMediaUpload;
 /** Ubah satu tombol (format apa pun) ke bentuk resmi Baileys. */
 export declare const toButton: (input: ButtonInput) => NativeFlowButton;
+/** Masalah tombol yang membuat pesan tidak tampil di sebagian perangkat, atau `undefined`. */
+export declare const buttonProblem: (content: AnyMessageContent) => string | undefined;
+/** Tulis peringatan di terminal, sekali untuk tiap jenis masalah. */
+export declare const warnButtons: (content: AnyMessageContent) => AnyMessageContent;
 /**
  * Ubah konten gaya santai / gaya fork lama menjadi konten resmi Baileys.
  * Konten yang sudah resmi diteruskan apa adanya.

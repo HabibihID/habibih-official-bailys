@@ -1,13 +1,13 @@
 # habibih-official-bailys
 
-Library bot WhatsApp di atas [Baileys](https://github.com/WhiskeySockets/Baileys) 7.3, dengan tombol, command, dan plugin yang siap pakai. Mesinnya bisa diganti ke [zapo-js](https://zapo.to) tanpa mengubah kode bot.
+Library bot WhatsApp di atas [Baileys](https://github.com/WhiskeySockets/Baileys) 7.3, dengan tombol, command, dan plugin yang siap pakai. Mesinnya bisa diganti ke [zapo-js](https://zapo.to), dengan [beberapa perbedaan](#mesin-zapo).
 
 - **Tombol**: balasan, link, salin, telepon, list, carousel, kartu promo, dengan gambar/video/dokumen di atasnya
 - **Login**: QR atau pairing code (kodenya bisa pilih sendiri)
 - **Command**: prefix, izin owner/admin, cooldown, middleware, folder plugin dengan hot reload
-- **Pesan**: gambar, video, voice note, stiker, album, poll, lokasi, kontak, event, status, edit, hapus, reaksi, terjadwal
+- **Pesan**: gambar, video, voice note, stiker, album, poll, lokasi, kontak, event, status pribadi dan status grup, edit, hapus, reaksi, terjadwal
 - **Grup**: kick/add/promote, buka/tutup, hidetag, sambutan, anti-link, anti-telepon, anti-hapus
-- **Tahan banting**: sambung ulang otomatis, error di command tidak mematikan bot, sesi di SQLite
+- **Koneksi**: sambung ulang otomatis, pesan ditahan saat putus lalu dikirim setelah pulih, error di command tidak mematikan bot
 
 > Proyek komunitas, tidak berafiliasi dengan WhatsApp maupun tim Baileys. Memakai library tidak resmi berisiko nomor diblokir. Pakai nomor khusus bot dan jangan dipakai untuk spam.
 
@@ -89,6 +89,8 @@ m.reply({
 })
 ```
 
+Tombol yang berisiko tidak tampil memunculkan peringatan di terminal.
+
 Membaca klik: `m.text` berisi `id`, `m.label` berisi teks tombolnya, `m.response` data lengkapnya.
 
 **Yang perlu diketahui**
@@ -124,6 +126,11 @@ await client.send(jid, 'Nanti', { scheduledTimestamp: new Date(Date.now() + 3_60
 await client.sendAlbum(jid, [{ image: './1.jpg' }, { image: './2.jpg' }], { caption: 'Album' })
 await client.sendSticker(jid, './foto.jpg', { pack: 'Pack', author: 'Aku' })
 await client.sendStatus('Status baru', ['6281234567890'])
+
+// Status grup: teks, gambar, video, atau audio
+await client.sendGroupStatus(grup, { image: './foto.jpg', caption: 'Pengumuman' })
+await client.sendGroupStatus(grup, { video: './video.mp4', caption: 'Dokumentasi' })
+await client.sendGroupStatus(grup, 'Teks saja', { backgroundColor: '#075E54' })
 
 const sent = await m.reply('Memproses…')
 await sent.edit('Selesai')
@@ -215,7 +222,9 @@ client.plugin(
 
 ## Opsi `Client`
 
-`session` `sessionsDir` `engine` `phone` `pairingCode` `printLogin` `maxLoginRounds` `owner` `prefix` `self` `maxAge` `autoRead` `replies` `logger` `engineOptions`
+`session` `sessionsDir` `engine` `phone` `pairingCode` `printLogin` `maxLoginRounds` `proxy` `queueTimeout` `owner` `prefix` `self` `maxAge` `autoRead` `replies` `logger` `engineOptions`
+
+Saat koneksi putus, pesan ditahan sampai `queueTimeout` (default 60 detik) sebelum dianggap gagal.
 
 Banyak nomor sekaligus: buat beberapa `Client` dengan `session` berbeda. Pakai nomor sendiri sebagai bot: `self: true`.
 
@@ -228,7 +237,13 @@ npm install zapo-js @zapo-js/store-sqlite better-sqlite3
 new Client({ engine: 'zapo' })
 ```
 
-Sesi Baileys dan zapo terpisah, jadi perlu login ulang saat berganti. Di zapo, sambung ulang akibat jaringan putus terjadi di dalam mesin tanpa event `close`. Objek asli mesin ada di `client.engine.raw`.
+Yang berbeda di zapo:
+
+- Sesinya terpisah, jadi perlu login ulang saat berganti mesin.
+- Sambung ulang akibat jaringan putus terjadi di dalam mesin, tanpa event `close`.
+- Beberapa konten langka Baileys (produk, jawaban native flow) belum didukung dan memberi error yang jelas.
+
+Objek asli mesin ada di `client.engine.raw`.
 
 ## Masalah umum
 
@@ -236,11 +251,13 @@ Sesi Baileys dan zapo terpisah, jadi perlu login ulang saat berganti. Di zapo, s
 - **`ExperimentalWarning: SQLite`**: hanya pemberitahuan dari Node 22, aman diabaikan.
 - **`connectionReplaced`**: sesi yang sama dijalankan di dua tempat.
 - **`ffmpeg belum terpasang`**: `pkg install ffmpeg` (Termux) atau `apt install ffmpeg`.
-- **Selalu `timedOut` di server yang memakai proxy**: `npm i https-proxy-agent`, lalu `engineOptions: { agent: new HttpsProxyAgent(process.env.HTTPS_PROXY) }` (mesin Baileys).
+- **Selalu `timedOut` di server yang memakai proxy**: isi opsi `proxy: 'http://user:pass@host:8080'` (atau `socks5h://…`). Server yang tersambung langsung tidak memerlukannya.
 - **Bot berhenti saat terminal ditutup**: `npm i -g pm2 && pm2 start index.js --name bot`.
 
 ## Pengembangan
 
 `npm install && npm test`. Folder `dist` ikut disimpan di repo supaya bisa dipasang langsung dari GitHub; jalankan `npm run build` sebelum commit. Tes berjalan ke server WhatsApp tiruan (`@zapo-js/fake-server`), tanpa nomor asli.
 
-MIT
+## Lisensi
+
+MIT. Dibangun di atas [Baileys](https://github.com/WhiskeySockets/Baileys) (MIT, WhiskeySockets) dan, bila dipakai, [zapo-js](https://github.com/vinikjkkj/zapo) (MIT, vinikjkkj).
