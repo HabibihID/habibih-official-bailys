@@ -55,6 +55,9 @@ export class ZapoEngine extends Engine {
 	private attempt = 0
 	private rounds = 0
 	private timer?: NodeJS.Timeout
+	private watcher?: NodeJS.Timeout
+	/** Status terakhir yang sudah diumumkan. */
+	private online = false
 	/** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
 	private readonly outgoing = new LimitedMap<string, WAMessageContent>(200)
 
@@ -110,8 +113,27 @@ export class ZapoEngine extends Engine {
 		})
 	}
 
+	private opened() {
+		this.attempt = this.rounds = 0
+		clearTimeout(this.timer)
+		this.timer = undefined
+		if (!this.me || this.online) return
+		this.online = true
+		this.emit('open', this.me)
+		// zapo menyambung ulang sendiri tanpa event saat jaringan putus, jadi statusnya dipantau di sini.
+		this.watcher ??= setInterval(() => {
+			const { connected } = this
+			if (this.stopping || this.timer || connected === this.online) return
+			if (connected) return this.opened()
+			this.online = false
+			this.emit('close', { reason: 'connectionLost', willReconnect: true })
+			this.emit('connecting')
+		}, 500)
+	}
+
 	private closed({ reason, code, final }: { reason: string; code?: number; final: boolean }) {
 		if (this.timer) return
+		this.online = false
 		const paired = !!this.me
 		const retry = !this.stopping && !final && (paired || ++this.rounds < this.config.maxLoginRounds)
 		if (retry) {
@@ -121,7 +143,7 @@ export class ZapoEngine extends Engine {
 				this.connect()
 			}, delay)
 		}
-		this.emit('close', { reason, code, willReconnect: retry })
+		this.emit('close', { reason: this.stopping ? 'stopped' : reason, code, willReconnect: retry })
 	}
 
 	private bind(client: WaClient) {
@@ -135,11 +157,7 @@ export class ZapoEngine extends Engine {
 		})
 		client.on('connection', async e => {
 			if (e.status === 'open') {
-				this.attempt = this.rounds = 0
-				clearTimeout(this.timer)
-				this.timer = undefined
-				if (this.me) this.emit('open', this.me)
-				return
+				return this.opened()
 			}
 			codeAsked = false
 			const final = e.isLogout || e.reason === 'stream_error_replaced' || e.reason === 'client_disconnected'
@@ -194,6 +212,8 @@ export class ZapoEngine extends Engine {
 	}
 
 	private async release(clear = false) {
+		clearInterval(this.watcher)
+		this.watcher = undefined
 		clearTimeout(this.timer)
 		this.timer = undefined
 		await this.raw?.disconnect().catch(() => {})

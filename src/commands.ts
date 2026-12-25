@@ -132,16 +132,25 @@ export class CommandRouter {
 	}
 
 	private async execute(m: Message, c: Command): Promise<void> {
+		const start = performance.now()
+		const done = (status: 'ok' | 'denied' | 'error', extra: { reason?: string; error?: unknown } = {}) =>
+			this.client.emit('command', { message: m, name: m.command, ms: Math.round(performance.now() - start), status, ...extra })
 		try {
 			const denied = await this.denial(m, c)
-			if (denied) return void (await m.reply(denied))
+			if (denied) {
+				done('denied', { reason: denied })
+				return void (await m.reply(denied))
+			}
 			// Reaksi tidak ditunggu supaya command langsung jalan.
 			if (c.loading) m.react(c.loading).catch(() => {})
 			await c.run(m, this.client)
+			done('ok')
 			if (c.loading) m.react('').catch(() => {})
 		} catch (e) {
 			if (c.loading) m.react('❌').catch(() => {})
 			// Kesalahan pemakai, bukan bug: cukup dijawab.
+			if (e instanceof MediaTooLargeError) done('denied', { reason: 'file terlalu besar' })
+			else done('error', { error: e })
 			if (e instanceof MediaTooLargeError) return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => {}))
 			this.client.reportError(e, `command ${m.command}`)
 			if (this.replies.error) await m.reply(this.replies.error).catch(() => {})

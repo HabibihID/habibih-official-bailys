@@ -100,6 +100,15 @@ export type ClientEvents = {
         approve(): Promise<ParticipantResult[]>;
         reject(): Promise<ParticipantResult[]>;
     }];
+    /** Command selesai: berhasil, ditolak (izin, cooldown, argumen), atau gagal. */
+    command: [result: {
+        message: Message;
+        name: string;
+        ms: number;
+        status: 'ok' | 'denied' | 'error';
+        reason?: string;
+        error?: unknown;
+    }];
     error: [error: unknown, where: string];
 };
 type Waiter = {

@@ -76,6 +76,8 @@ export type ClientEvents = {
 	call: [call: CallInfo & { reject(): Promise<void> }]
 	/** Ada yang minta masuk grup. Bot harus admin. */
 	joinRequest: [request: JoinRequest & { group: string; approve(): Promise<ParticipantResult[]>; reject(): Promise<ParticipantResult[]> }]
+	/** Command selesai: berhasil, ditolak (izin, cooldown, argumen), atau gagal. */
+	command: [result: { message: Message; name: string; ms: number; status: 'ok' | 'denied' | 'error'; reason?: string; error?: unknown }]
 	error: [error: unknown, where: string]
 }
 

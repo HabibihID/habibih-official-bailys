@@ -42,6 +42,9 @@ export class ZapoEngine extends Engine {
     attempt = 0;
     rounds = 0;
     timer;
+    watcher;
+    /** Status terakhir yang sudah diumumkan. */
+    online = false;
     /** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
     outgoing = new LimitedMap(200);
     constructor(config) {
@@ -90,9 +93,30 @@ export class ZapoEngine extends Engine {
                 this.closed({ reason: String(e?.message ?? e), final: false });
         });
     }
+    opened() {
+        this.attempt = this.rounds = 0;
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        if (!this.me || this.online)
+            return;
+        this.online = true;
+        this.emit('open', this.me);
+        // zapo menyambung ulang sendiri tanpa event saat jaringan putus, jadi statusnya dipantau di sini.
+        this.watcher ??= setInterval(() => {
+            const { connected } = this;
+            if (this.stopping || this.timer || connected === this.online)
+                return;
+            if (connected)
+                return this.opened();
+            this.online = false;
+            this.emit('close', { reason: 'connectionLost', willReconnect: true });
+            this.emit('connecting');
+        }, 500);
+    }
     closed({ reason, code, final }) {
         if (this.timer)
             return;
+        this.online = false;
         const paired = !!this.me;
         const retry = !this.stopping && !final && (paired || ++this.rounds < this.config.maxLoginRounds);
         if (retry) {
@@ -102,7 +126,7 @@ export class ZapoEngine extends Engine {
                 this.connect();
             }, delay);
         }
-        this.emit('close', { reason, code, willReconnect: retry });
+        this.emit('close', { reason: this.stopping ? 'stopped' : reason, code, willReconnect: retry });
     }
     bind(client) {
         let codeAsked = false;
@@ -116,12 +140,7 @@ export class ZapoEngine extends Engine {
         });
         client.on('connection', async (e) => {
             if (e.status === 'open') {
-                this.attempt = this.rounds = 0;
-                clearTimeout(this.timer);
-                this.timer = undefined;
-                if (this.me)
-                    this.emit('open', this.me);
-                return;
+                return this.opened();
             }
             codeAsked = false;
             const final = e.isLogout || e.reason === 'stream_error_replaced' || e.reason === 'client_disconnected';
@@ -189,6 +208,8 @@ export class ZapoEngine extends Engine {
         client.on('debug_client_error', ({ error }) => this.config.logger.warn({ error }, 'zapo client error'));
     }
     async release(clear = false) {
+        clearInterval(this.watcher);
+        this.watcher = undefined;
         clearTimeout(this.timer);
         this.timer = undefined;
         await this.raw?.disconnect().catch(() => { });

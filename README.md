@@ -7,6 +7,7 @@ Library bot WhatsApp di atas [Baileys](https://github.com/WhiskeySockets/Baileys
 - **Command**: prefix, izin owner/admin, cooldown, middleware, folder plugin dengan hot reload
 - **Pesan**: gambar, video, voice note, stiker, album, poll, lokasi, kontak, event, status pribadi dan status grup, edit, hapus, reaksi, terjadwal
 - **Grup**: kick/add/promote, buka/tutup, persetujuan anggota, hidetag, sambutan, anti-link, anti-telepon, anti-hapus
+- **Log terminal**: ASCII art saat menyala, status koneksi lengkap, command, dan error
 - **Channel**: info, kirim teks/gambar/video, ikuti, ubah profil
 - **Koneksi**: sambung ulang otomatis, pesan ditahan saat putus lalu dikirim setelah pulih, error di command tidak mematikan bot
 
@@ -228,7 +229,7 @@ await client.createChannel('Channelku', 'Deskripsi')
 ## Plugin bawaan
 
 ```js
-import { antiLink, welcome, antiCall, antiDelete } from 'habibih-official-bailys/plugins'
+import { antiLink, welcome, antiCall, antiDelete, consoleLog } from 'habibih-official-bailys/plugins'
 
 client.plugin(
   antiLink({ kick: false, allow: ['youtube.com'], enabled: grup => aktif.has(grup) }),
@@ -238,6 +239,24 @@ client.plugin(
 )
 ```
 
+### Log terminal
+
+```js
+client.plugin(consoleLog({ title: 'Bot Habibih', timeZone: 'Asia/Jakarta' }))
+```
+
+Menampilkan ASCII art saat bot menyala, status koneksi lengkap (login, putus, percobaan menyambung, pulih, logout, berhenti beserta alasannya), command, dan pesan. Pasang sebelum `client.start()`.
+
+| Opsi | Isi |
+|---|---|
+| `art` | `'robot'` (default), `'tengkorak'`, `'roket'`, path gambar seperti `'./logo.png'`, teks ASCII sendiri, atau `false` |
+| `show` | `'all'` (default), `'command'`, atau `'connection'`. Error selalu tampil |
+| `showText` | `false` menyembunyikan isi pesan |
+| `title`, `timeZone` | Nama bot dan zona waktu jam |
+| `color` | Paksa warna nyala/mati, mis. `true` untuk pm2 |
+
+Nomor HP disamarkan. Untuk membuat log sendiri, pakai event `command`: `{ message, name, ms, status, reason, error }`.
+
 ## Event
 
 | Event | Isi |
@@ -246,6 +265,7 @@ client.plugin(
 | `ready`, `close`, `logout` | Status koneksi |
 | `message` | Pesan baru |
 | `reaction`, `edit`, `delete`, `vote` | Reaksi, edit, hapus, suara poll |
+| `command` | Command selesai: `ok`, `denied`, atau `error`, dengan lama prosesnya |
 | `members` | Anggota masuk/keluar/naik/turun |
 | `joinRequest` | Permintaan masuk grup, dengan `approve()` dan `reject()` |
 | `call` | Telepon masuk, tolak dengan `call.reject()` |
@@ -271,7 +291,6 @@ new Client({ engine: 'zapo' })
 Yang berbeda di zapo:
 
 - Sesinya terpisah, jadi perlu login ulang saat berganti mesin.
-- Sambung ulang akibat jaringan putus terjadi di dalam mesin, tanpa event `close`.
 - Beberapa konten langka Baileys (produk, jawaban native flow) belum didukung dan memberi error yang jelas.
 
 Objek asli mesin ada di `client.engine.raw`.
@@ -279,7 +298,6 @@ Objek asli mesin ada di `client.engine.raw`.
 ## Masalah umum
 
 - **`Koneksi putus (loggedOut)`**: perangkat dikeluarkan dari HP. Jalankan ulang lalu login lagi.
-- **`ExperimentalWarning: SQLite`**: hanya pemberitahuan dari Node 22, aman diabaikan.
 - **`connectionReplaced`**: sesi yang sama dijalankan di dua tempat.
 - **`ffmpeg belum terpasang`**: `pkg install ffmpeg` (Termux) atau `apt install ffmpeg`.
 - **Selalu `timedOut` di server yang memakai proxy**: isi opsi `proxy: 'http://user:pass@host:8080'` (atau `socks5h://…`). Server yang tersambung langsung tidak memerlukannya.

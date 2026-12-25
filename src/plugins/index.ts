@@ -4,6 +4,8 @@ import type { GroupInfo } from '../engine/types.js'
 import type { Message } from '../message.js'
 import { tag } from '../util.js'
 
+export { consoleLog, type ConsoleLogOptions } from './console.js'
+
 type Enabled = (chat: string) => boolean | Promise<boolean>
 const always: Enabled = () => true
 const LINK = /\b(?:https?:\/\/|www\.)\S+|\b(?:chat\.whatsapp\.com|wa\.me|t\.me)\/\S+/gi

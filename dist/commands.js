@@ -105,14 +105,19 @@ export class CommandRouter {
         return undefined;
     }
     async execute(m, c) {
+        const start = performance.now();
+        const done = (status, extra = {}) => this.client.emit('command', { message: m, name: m.command, ms: Math.round(performance.now() - start), status, ...extra });
         try {
             const denied = await this.denial(m, c);
-            if (denied)
+            if (denied) {
+                done('denied', { reason: denied });
                 return void (await m.reply(denied));
+            }
             // Reaksi tidak ditunggu supaya command langsung jalan.
             if (c.loading)
                 m.react(c.loading).catch(() => { });
             await c.run(m, this.client);
+            done('ok');
             if (c.loading)
                 m.react('').catch(() => { });
         }
@@ -120,6 +125,10 @@ export class CommandRouter {
             if (c.loading)
                 m.react('❌').catch(() => { });
             // Kesalahan pemakai, bukan bug: cukup dijawab.
+            if (e instanceof MediaTooLargeError)
+                done('denied', { reason: 'file terlalu besar' });
+            else
+                done('error', { error: e });
             if (e instanceof MediaTooLargeError)
                 return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => { }));
             this.client.reportError(e, `command ${m.command}`);

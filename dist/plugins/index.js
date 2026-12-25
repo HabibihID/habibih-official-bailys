@@ -1,4 +1,5 @@
 import { tag } from '../util.js';
+export { consoleLog } from './console.js';
 const always = () => true;
 const LINK = /\b(?:https?:\/\/|www\.)\S+|\b(?:chat\.whatsapp\.com|wa\.me|t\.me)\/\S+/gi;
 /** Hapus link dari non-admin. Bot harus admin. */

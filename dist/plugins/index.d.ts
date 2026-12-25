@@ -2,6 +2,7 @@ import type { Client } from '../client.js';
 import type { FriendlyContent } from '../content.js';
 import type { GroupInfo } from '../engine/types.js';
 import type { Message } from '../message.js';
+export { consoleLog, type ConsoleLogOptions } from './console.js';
 type Enabled = (chat: string) => boolean | Promise<boolean>;
 /** Hapus link dari non-admin. Bot harus admin. */
 export declare const antiLink: ({ enabled, kick, allow, onlyGroupLinks, warning }?: {
@@ -29,4 +30,3 @@ export declare const antiCall: ({ message, block }?: {
 export declare const antiDelete: ({ enabled }?: {
     enabled?: Enabled;
 }) => (client: Client) => void;
-export {};

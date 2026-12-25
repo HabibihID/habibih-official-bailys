@@ -10,6 +10,9 @@ export declare class ZapoEngine extends Engine {
     private attempt;
     private rounds;
     private timer?;
+    private watcher?;
+    /** Status terakhir yang sudah diumumkan. */
+    private online;
     /** Isi pesan yang sedang dikirim; zapo hanya mengembalikan ID-nya. */
     private readonly outgoing;
     constructor(config: EngineConfig);
@@ -17,6 +20,7 @@ export declare class ZapoEngine extends Engine {
     get connected(): boolean;
     start(): Promise<void>;
     private connect;
+    private opened;
     private closed;
     private bind;
     private release;

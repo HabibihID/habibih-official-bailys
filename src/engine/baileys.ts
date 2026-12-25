@@ -143,7 +143,7 @@ export class BaileysEngine extends Engine {
 				const code = (lastDisconnect?.error as any)?.output?.statusCode as number | undefined
 				// Status `reconnecting` baru terisi setelah event ini selesai.
 				await new Promise(r => setImmediate(r))
-				const reason = (code !== undefined && DisconnectReason[code]) || lastDisconnect?.error?.message || 'unknown'
+				const reason = this.stopping ? 'stopped' : (code !== undefined && DisconnectReason[code]) || lastDisconnect?.error?.message || 'unknown'
 				const loggedOut = code === DisconnectReason.loggedOut && !this.stopping
 				this.emit('close', { reason, code, willReconnect: sock.getStatus() === 'reconnecting' || sock.getStatus() === 'connecting' })
 				if (loggedOut) {

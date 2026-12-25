@@ -8,6 +8,19 @@ export type AuthStore = { state: AuthenticationState; save(): Promise<void>; clo
 const [major = 0, minor = 0] = process.versions.node.split('.').map(Number)
 const hasBuiltinSqlite = major > 22 || (major === 22 && minor >= 16)
 
+/** Node menandai SQLite bawaannya "experimental"; pemberitahuan itu saja yang disembunyikan, peringatan lain tetap tampil. */
+const withoutSqliteWarning = async <T>(run: () => Promise<T>): Promise<T> => {
+	const original = process.emitWarning
+	process.emitWarning = ((warning: string | Error, ...rest: any[]) => {
+		if (!String((warning as Error)?.message ?? warning).startsWith('SQLite is an experimental feature')) (original as any).call(process, warning, ...rest)
+	}) as typeof process.emitWarning
+	try {
+		return await run()
+	} finally {
+		process.emitWarning = original
+	}
+}
+
 /**
  * Simpan sesi di SQLite bawaan Node (tahan mati listrik), atau file JSON di Node lama.
  * Sesi yang sudah ada selalu dipakai lagi dengan format asalnya.
@@ -18,7 +31,7 @@ export const openAuth = async (dir: string): Promise<AuthStore> => {
 	const files = join(dir, 'auth')
 	const useDb = existsSync(db) || (hasBuiltinSqlite && !existsSync(join(files, 'creds.json')))
 	if (useDb) {
-		const { state, saveCreds, close } = await useSqliteAuthState({ dbPath: db, ...(hasBuiltinSqlite ? { driver: 'node:sqlite' as const } : {}) })
+		const { state, saveCreds, close } = await withoutSqliteWarning(() => useSqliteAuthState({ dbPath: db, ...(hasBuiltinSqlite ? { driver: 'node:sqlite' as const } : {}) }))
 		return {
 			state, save: saveCreds, close,
 			clear: async () => {

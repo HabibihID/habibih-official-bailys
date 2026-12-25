@@ -4,6 +4,20 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
 const hasBuiltinSqlite = major > 22 || (major === 22 && minor >= 16);
+/** Node menandai SQLite bawaannya "experimental"; pemberitahuan itu saja yang disembunyikan, peringatan lain tetap tampil. */
+const withoutSqliteWarning = async (run) => {
+    const original = process.emitWarning;
+    process.emitWarning = ((warning, ...rest) => {
+        if (!String(warning?.message ?? warning).startsWith('SQLite is an experimental feature'))
+            original.call(process, warning, ...rest);
+    });
+    try {
+        return await run();
+    }
+    finally {
+        process.emitWarning = original;
+    }
+};
 /**
  * Simpan sesi di SQLite bawaan Node (tahan mati listrik), atau file JSON di Node lama.
  * Sesi yang sudah ada selalu dipakai lagi dengan format asalnya.
@@ -14,7 +28,7 @@ export const openAuth = async (dir) => {
     const files = join(dir, 'auth');
     const useDb = existsSync(db) || (hasBuiltinSqlite && !existsSync(join(files, 'creds.json')));
     if (useDb) {
-        const { state, saveCreds, close } = await useSqliteAuthState({ dbPath: db, ...(hasBuiltinSqlite ? { driver: 'node:sqlite' } : {}) });
+        const { state, saveCreds, close } = await withoutSqliteWarning(() => useSqliteAuthState({ dbPath: db, ...(hasBuiltinSqlite ? { driver: 'node:sqlite' } : {}) }));
         return {
             state, save: saveCreds, close,
             clear: async () => {
