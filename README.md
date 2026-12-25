@@ -236,6 +236,7 @@ Sesi Baileys dan zapo terpisah, jadi perlu login ulang saat berganti. Di zapo, s
 - **`ExperimentalWarning: SQLite`**: hanya pemberitahuan dari Node 22, aman diabaikan.
 - **`connectionReplaced`**: sesi yang sama dijalankan di dua tempat.
 - **`ffmpeg belum terpasang`**: `pkg install ffmpeg` (Termux) atau `apt install ffmpeg`.
+- **Selalu `timedOut` di server yang memakai proxy**: `npm i https-proxy-agent`, lalu `engineOptions: { agent: new HttpsProxyAgent(process.env.HTTPS_PROXY) }` (mesin Baileys).
 - **Bot berhenti saat terminal ditutup**: `npm i -g pm2 && pm2 start index.js --name bot`.
 
 ## Pengembangan
