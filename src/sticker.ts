@@ -95,8 +95,8 @@ const animated = async (input: Buffer, crop?: boolean): Promise<Buffer> => {
 }
 
 /** Gambar, GIF, video, atau WebP → stiker WebP 512×512. */
-export const toSticker = async (media: MediaInput, options: StickerOptions = {}): Promise<Buffer> => {
-	const input = await loadMedia(media)
+export const toSticker = async (media: MediaInput, options: StickerOptions = {}, maxBytes?: number): Promise<Buffer> => {
+	const input = await loadMedia(media, maxBytes)
 	const mime = sniffMime(input) ?? ''
 	let webp: Buffer
 	if (mime === 'image/webp') webp = input

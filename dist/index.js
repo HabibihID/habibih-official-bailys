@@ -6,5 +6,5 @@ export { Message } from './message.js';
 export { normalizeContent, toButton } from './content.js';
 export { addStickerMetadata, stickerToImage, toMp3, toSticker, toVoiceNote } from './sticker.js';
 export { JsonDB } from './db.js';
-export { bareJid, ffmpeg, loadMedia, normalizePhone, sleep, sniffMime, tag, toJid } from './util.js';
+export { bareJid, ffmpeg, loadMedia, MediaTooLargeError, normalizePhone, sleep, sniffMime, tag, toJid } from './util.js';
 export { crashGuard } from './guard.js';

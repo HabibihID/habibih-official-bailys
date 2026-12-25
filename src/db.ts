@@ -1,6 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
+const pending = new Set<JsonDB<any>>()
+process.once('exit', () => pending.forEach(db => db.flush()))
+
 /**
  * Database JSON kecil. Ubah `db.data` langsung lalu panggil `save()`.
  * Penulisan digabung dan atomik, jadi file tidak rusak kalau proses mati di tengah jalan.
@@ -21,14 +24,15 @@ export class JsonDB<T extends object> {
 			}
 		}
 		this.data = { ...defaults, ...stored }
-		process.once('exit', () => this.timer && this.flush())
 	}
 	save(): void {
+		pending.add(this)
 		this.timer ??= setTimeout(() => this.flush(), this.delayMs)
 	}
 	flush(): void {
 		clearTimeout(this.timer)
 		this.timer = undefined
+		pending.delete(this)
 		writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data, null, 2))
 		renameSync(`${this.file}.tmp`, this.file)
 	}

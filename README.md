@@ -6,7 +6,8 @@ Library bot WhatsApp di atas [Baileys](https://github.com/WhiskeySockets/Baileys
 - **Login**: QR atau pairing code (kodenya bisa pilih sendiri)
 - **Command**: prefix, izin owner/admin, cooldown, middleware, folder plugin dengan hot reload
 - **Pesan**: gambar, video, voice note, stiker, album, poll, lokasi, kontak, event, status pribadi dan status grup, edit, hapus, reaksi, terjadwal
-- **Grup**: kick/add/promote, buka/tutup, hidetag, sambutan, anti-link, anti-telepon, anti-hapus
+- **Grup**: kick/add/promote, buka/tutup, persetujuan anggota, hidetag, sambutan, anti-link, anti-telepon, anti-hapus
+- **Channel**: info, kirim teks/gambar/video, ikuti, ubah profil
 - **Koneksi**: sambung ulang otomatis, pesan ditahan saat putus lalu dikirim setelah pulih, error di command tidak mematikan bot
 
 > Proyek komunitas, tidak berafiliasi dengan WhatsApp maupun tim Baileys. Memakai library tidak resmi berisiko nomor diblokir. Pakai nomor khusus bot dan jangan dipakai untuk spam.
@@ -140,6 +141,10 @@ await sent.delete()
 
 Konten asli Baileys juga diterima.
 
+**Batas ukuran:** unduhan (`m.download()`), stiker, dan audio paling besar `maxMediaMB` (default 100). File yang lebih besar ditolak dengan `error.code === 'MEDIA_TOO_LARGE'`, dan di dalam command otomatis dibalas "File terlalu besar". Untuk satu unduhan saja: `m.download({ maxMB: 20 })`. Cek dulu lewat `m.fileSize` (byte).
+
+**Poll:** suara datang lewat event `vote` dengan nama pilihannya, juga untuk poll yang dibuat sebelum bot dinyalakan ulang (1000 poll terakhir).
+
 ## Command
 
 ```js
@@ -178,7 +183,7 @@ if (jawab?.text === 'Ya') { /* … */ }
 
 ### Isi `m`
 
-`text` `type` `args` `query` `command` `prefix` `chat` `sender` `phone` `name` `isGroup` `isMedia` `mimetype` `mentions` `targets` `quoted` `label` `response` `fromMe` `timestamp` `raw`
+`text` `type` `args` `query` `command` `prefix` `chat` `sender` `phone` `name` `isGroup` `isMedia` `fileSize` `mimetype` `mentions` `targets` `quoted` `label` `response` `fromMe` `timestamp` `raw`
 
 `reply()` `send()` `react()` `edit()` `delete()` `forward()` `pin()` `download()` `ask()` `read()` `typing()` `recording()`
 
@@ -193,6 +198,31 @@ await g.close()           // open, lock, unlock
 await g.setName('Baru')   // setDescription, setAvatar, setDisappearing
 await g.link()            // revokeLink, leave, info
 await g.hideTag('Kumpul!')
+```
+
+**Persetujuan anggota** (bot harus admin):
+
+```js
+await g.setApproval(true)              // anggota baru harus disetujui
+const daftar = await g.requests()      // [{ jid, phone, at, method }]
+await g.approve(daftar)                // semua, atau g.approve(jid)
+await g.reject(daftar[0])
+
+client.on('joinRequest', async r => {  // aturannya kamu yang tentukan
+  if (r.phone?.startsWith('62')) await r.approve()
+})
+```
+
+## Channel
+
+```js
+const ch = client.channel('https://whatsapp.com/channel/KODE') // atau '1203…@newsletter'
+const info = await ch.info()           // { id, name, description, followers, link, role, verified }
+await ch.send({ image: './promo.jpg', caption: 'Promo' })      // bot harus owner/admin channel
+await ch.send({ video: './v.mp4', caption: 'Video' })
+await ch.follow()                      // unfollow, mute, unmute
+await ch.setName('Nama baru')          // setDescription, setAvatar
+await client.createChannel('Channelku', 'Deskripsi')
 ```
 
 ## Plugin bawaan
@@ -217,12 +247,13 @@ client.plugin(
 | `message` | Pesan baru |
 | `reaction`, `edit`, `delete`, `vote` | Reaksi, edit, hapus, suara poll |
 | `members` | Anggota masuk/keluar/naik/turun |
+| `joinRequest` | Permintaan masuk grup, dengan `approve()` dan `reject()` |
 | `call` | Telepon masuk, tolak dengan `call.reject()` |
 | `error` | Error dari command, plugin, atau koneksi |
 
 ## Opsi `Client`
 
-`session` `sessionsDir` `engine` `phone` `pairingCode` `printLogin` `maxLoginRounds` `proxy` `queueTimeout` `owner` `prefix` `self` `maxAge` `autoRead` `replies` `logger` `engineOptions`
+`session` `sessionsDir` `engine` `phone` `pairingCode` `printLogin` `maxLoginRounds` `proxy` `queueTimeout` `maxMediaMB` `owner` `prefix` `self` `maxAge` `autoRead` `replies` `logger` `engineOptions`
 
 Saat koneksi putus, pesan ditahan sampai `queueTimeout` (default 60 detik) sebelum dianggap gagal.
 

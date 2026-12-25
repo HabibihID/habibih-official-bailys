@@ -5,7 +5,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Client } from './client.js'
 import type { Message } from './message.js'
-import { LimitedMap } from './util.js'
+import { LimitedMap, MB, MediaTooLargeError } from './util.js'
 
 export type CommandHandler = (m: Message, client: Client) => unknown
 export type CommandOptions = {
@@ -39,6 +39,8 @@ export type Replies = {
 	owner: string; group: string; private: string; admin: string; botAdmin: string
 	cooldown: (seconds: number) => string
 	usage: (example: string) => string
+	/** Media melebihi `maxMediaMB`. */
+	tooLarge: (maxMB: number) => string
 	error: string
 }
 export const defaultReplies: Replies = {
@@ -49,6 +51,7 @@ export const defaultReplies: Replies = {
 	botAdmin: 'Jadikan bot admin dulu supaya command ini bisa jalan.',
 	cooldown: s => `Tunggu ${s} detik lagi ya.`,
 	usage: example => `Cara pakai: ${example}`,
+	tooLarge: mb => `File terlalu besar, maksimal ${mb} MB.`,
 	error: 'Maaf, ada error waktu menjalankan command ini.'
 }
 
@@ -137,8 +140,10 @@ export class CommandRouter {
 			await c.run(m, this.client)
 			if (c.loading) m.react('').catch(() => {})
 		} catch (e) {
-			this.client.reportError(e, `command ${m.command}`)
 			if (c.loading) m.react('❌').catch(() => {})
+			// Kesalahan pemakai, bukan bug: cukup dijawab.
+			if (e instanceof MediaTooLargeError) return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => {}))
+			this.client.reportError(e, `command ${m.command}`)
 			if (this.replies.error) await m.reply(this.replies.error).catch(() => {})
 		}
 	}

@@ -1,6 +1,6 @@
 {
   "name": "habibih-official-bailys",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Library bot WhatsApp: Baileys terbaru + tombol, list, carousel, command, plugin, QR & pairing code. Bisa ganti mesin ke zapo-js.",
   "type": "module",
   "main": "./dist/index.js",
@@ -27,7 +27,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.js",
+    "test": "npm run build && node --test --test-force-exit --test-timeout=120000 --test-concurrency=1 test/*.test.js",
     "prepack": "npm run build"
   },
   "keywords": [

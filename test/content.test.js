@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { test } from 'node:test'
 import sharp from 'sharp'
 import { buttonProblem } from '../dist/content.js'
-import { addStickerMetadata, normalizeContent, normalizePhone, stickerToImage, toSticker, toVoiceNote, ffmpeg, sniffMime } from '../dist/index.js'
+import { addStickerMetadata, normalizeContent, normalizePhone, stickerToImage, toSticker, toVoiceNote, ffmpeg, loadMedia, sniffMime } from '../dist/index.js'
 
 const buttons = c => normalizeContent(c).interactive.nativeFlow.buttons
 
@@ -68,4 +69,20 @@ test('peringatan tombol yang berisiko tidak tampil', () => {
 	assert.equal(problem(['A', 'B', 'C', 'D']), undefined)
 	assert.equal(problem([link, { text: 'S', copy: '1' }]), undefined)
 	assert.equal(buttonProblem({ text: 'biasa' }), undefined)
+})
+test('media dari URL berhenti di batas, walau server tidak memberi ukuran', async () => {
+	let sent = 0
+	const server = http.createServer((req, res) => {
+		if (req.url === '/jujur') return res.writeHead(200, { 'content-length': 5_000_000 }).end(Buffer.alloc(5_000_000))
+		const timer = setInterval(() => res.write(Buffer.alloc(50_000)) && (sent += 50_000), 1)
+		res.on('close', () => clearInterval(timer))
+	})
+	await new Promise(r => server.listen(0, r))
+	const url = `http://127.0.0.1:${server.address().port}`
+	await assert.rejects(loadMedia(`${url}/jujur`, 1_000_000), { code: 'MEDIA_TOO_LARGE' })
+	await assert.rejects(loadMedia(`${url}/tanpa-akhir`, 1_000_000), { code: 'MEDIA_TOO_LARGE' })
+	assert.ok(sent < 5_000_000)
+	assert.equal((await loadMedia(`${url}/jujur`)).length, 5_000_000)
+	server.closeAllConnections()
+	server.close()
 })

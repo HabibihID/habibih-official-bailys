@@ -1,6 +1,6 @@
 import { DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore } from 'baileys';
 import { makeWASocket } from '../socket.js';
-import { bareJid, isLid, isPn } from '../util.js';
+import { bareJid, collect, isLid, isPn } from '../util.js';
 import { openAuth } from './auth.js';
 import { Engine } from './types.js';
 const toGroupInfo = (g) => ({
@@ -13,6 +13,22 @@ const toGroupInfo = (g) => ({
         superadmin: p.admin === 'superadmin' || !!p.isSuperAdmin
     }))
 });
+const textOf = (v) => (typeof v === 'string' ? v : v?.text) || undefined;
+const phoneOf = (...jids) => {
+    const pn = jids.find(isPn);
+    return pn && bareJid(pn).split('@')[0];
+};
+const toChannelInfo = (c) => {
+    const t = c.thread_metadata;
+    const invite = t?.invite ?? c.invite;
+    const followers = t?.subscribers_count ?? c.subscribers;
+    return {
+        id: c.id, name: textOf(t?.name) ?? c.name ?? '', description: textOf(t?.description) ?? c.description,
+        followers: followers === undefined ? undefined : Number(followers),
+        link: invite && `https://whatsapp.com/channel/${invite}`,
+        role: c.viewer_metadata?.role, verified: (t?.verification ?? c.verification) === 'VERIFIED', raw: c
+    };
+};
 /** Baileys mengubah objek pesannya sendiri saat ada edit/hapus, jadi simpan salinan. */
 const snapshot = (msg) => ({ ...msg, key: { ...msg.key } });
 export class BaileysEngine extends Engine {
@@ -157,6 +173,11 @@ export class BaileysEngine extends Engine {
             if (action !== 'modify')
                 this.emit('participants', id, action, participants.map(p => p.id), author);
         }));
+        ev.on('group.join-request', guard(r => {
+            const jid = r.participant || r.participantPn;
+            if (r.action === 'created' && jid)
+                this.emit('joinRequest', r.id, { jid, phone: phoneOf(r.participantPn, jid), at: new Date(), method: r.method });
+        }));
         ev.on('groups.update', guard(list => {
             for (const g of list)
                 if (g.id)
@@ -205,9 +226,9 @@ export class BaileysEngine extends Engine {
         this.emit('sent', msg);
         return msg;
     }
-    download(msg) {
+    async download(msg, maxBytes) {
         // Lewat socket supaya memakai server media dari WhatsApp dan otomatis minta kirim ulang bila medianya kedaluwarsa.
-        return this.raw.downloadMediaMessage(msg, 'buffer', {});
+        return collect(await this.raw.downloadMediaMessage(msg, 'stream', {}), maxBytes);
     }
     async read(keys) {
         await this.raw.readMessages(keys);
@@ -250,7 +271,7 @@ export class BaileysEngine extends Engine {
         const result = await this.raw.groupParticipantsUpdate(jid, members, action);
         return result.map((r, i) => ({ jid: r.jid ?? members[i], ok: String(r.status) === '200', status: Number(r.status) }));
     }
-    async groupUpdate(jid, { name, desc, announce, locked, ephemeral }) {
+    async groupUpdate(jid, { name, desc, announce, locked, ephemeral, approval }) {
         if (name !== undefined)
             await this.raw.groupUpdateSubject(jid, name);
         if (desc !== undefined)
@@ -261,6 +282,8 @@ export class BaileysEngine extends Engine {
             await this.raw.groupSettingUpdate(jid, locked ? 'locked' : 'unlocked');
         if (ephemeral !== undefined)
             await this.raw.groupToggleEphemeral(jid, ephemeral);
+        if (approval !== undefined)
+            await this.raw.groupJoinApprovalMode(jid, approval ? 'on' : 'off');
     }
     async groupInviteCode(jid, revoke = false) {
         return (await (revoke ? this.raw.groupRevokeInvite(jid) : this.raw.groupInviteCode(jid))) ?? '';
@@ -270,5 +293,37 @@ export class BaileysEngine extends Engine {
     }
     async groupLeave(jid) {
         await this.raw.groupLeave(jid);
+    }
+    async groupRequests(jid) {
+        return (await this.raw.groupRequestParticipantsList(jid)).map((r) => ({
+            jid: r.jid,
+            // `requestor` bisa orang yang mengajak, jadi nomornya hanya dipakai bila memang orang yang sama.
+            phone: phoneOf(r.phone_number, r.jid, r.requestor === r.jid ? r.requestor_pn : undefined), at: r.request_time ? new Date(Number(r.request_time) * 1000) : undefined, method: r.request_method
+        }));
+    }
+    async groupRequestsUpdate(jid, members, action) {
+        const result = await this.raw.groupRequestParticipantsUpdate(jid, members, action);
+        return result.map((r, i) => ({ jid: r.jid ?? members[i], ok: String(r.status) === '200', status: Number(r.status) }));
+    }
+    async channelInfo(by, key) {
+        const info = await this.raw.newsletterMetadata(by, key);
+        if (!info)
+            throw new Error(`[habibih] channel "${key}" tidak ditemukan`);
+        return toChannelInfo(info);
+    }
+    async channelCreate(name, description) {
+        return toChannelInfo(await this.raw.newsletterCreate(name, description));
+    }
+    async channelUpdate(jid, { name, description, picture }) {
+        if (name !== undefined)
+            await this.raw.newsletterUpdateName(jid, name);
+        if (description !== undefined)
+            await this.raw.newsletterUpdateDescription(jid, description);
+        if (picture)
+            await this.raw.newsletterUpdatePicture(jid, picture);
+    }
+    async channelAction(jid, action) {
+        const { raw } = this;
+        await { follow: raw.newsletterFollow, unfollow: raw.newsletterUnfollow, mute: raw.newsletterMute, unmute: raw.newsletterUnmute }[action](jid);
     }
 }

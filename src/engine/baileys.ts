@@ -1,12 +1,12 @@
 import {
 	DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore,
-	type AnyMessageContent, type GroupMetadata, type MiscMessageGenerationOptions, type ReconnectContext, type WAMessage, type WAMessageKey
+	type AnyMessageContent, type GroupMetadata, type MiscMessageGenerationOptions, type NewsletterMetadata, type ReconnectContext, type WAMessage, type WAMessageKey
 } from 'baileys'
 import type { Agent as HttpsAgent } from 'node:https'
 import { makeWASocket, type HabibihSocket } from '../socket.js'
-import { bareJid, isLid, isPn } from '../util.js'
+import { bareJid, collect, isLid, isPn } from '../util.js'
 import { openAuth, type AuthStore } from './auth.js'
-import { Engine, type CallInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
+import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
 
 const toGroupInfo = (g: GroupMetadata): GroupInfo => ({
 	id: g.id, name: g.subject, desc: g.desc, owner: g.ownerPn ?? g.owner, announce: !!g.announce, locked: !!g.restrict, raw: g,
@@ -18,6 +18,23 @@ const toGroupInfo = (g: GroupMetadata): GroupInfo => ({
 		superadmin: p.admin === 'superadmin' || !!p.isSuperAdmin
 	}))
 })
+
+const textOf = (v: any): string | undefined => (typeof v === 'string' ? v : v?.text) || undefined
+const phoneOf = (...jids: (string | undefined)[]) => {
+	const pn = jids.find(isPn)
+	return pn && bareJid(pn).split('@')[0]
+}
+const toChannelInfo = (c: NewsletterMetadata): ChannelInfo => {
+	const t = c.thread_metadata
+	const invite = t?.invite ?? c.invite
+	const followers = t?.subscribers_count ?? c.subscribers
+	return {
+		id: c.id, name: textOf(t?.name) ?? c.name ?? '', description: textOf(t?.description) ?? c.description,
+		followers: followers === undefined ? undefined : Number(followers),
+		link: invite && `https://whatsapp.com/channel/${invite}`,
+		role: c.viewer_metadata?.role, verified: (t?.verification ?? c.verification) === 'VERIFIED', raw: c
+	}
+}
 
 /** Baileys mengubah objek pesannya sendiri saat ada edit/hapus, jadi simpan salinan. */
 const snapshot = (msg: WAMessage): WAMessage => ({ ...msg, key: { ...msg.key } })
@@ -157,6 +174,10 @@ export class BaileysEngine extends Engine {
 		ev.on('group-participants.update', guard(({ id, participants, action, author }) => {
 			if (action !== 'modify') this.emit('participants', id, action, participants.map(p => p.id), author)
 		}))
+		ev.on('group.join-request', guard(r => {
+			const jid = r.participant || r.participantPn
+			if (r.action === 'created' && jid) this.emit('joinRequest', r.id, { jid, phone: phoneOf(r.participantPn, jid), at: new Date(), method: r.method })
+		}))
 		ev.on('groups.update', guard(list => {
 			for (const g of list) if (g.id) this.emit('group', g.id)
 		}))
@@ -200,9 +221,9 @@ export class BaileysEngine extends Engine {
 		this.emit('sent', msg)
 		return msg
 	}
-	download(msg: WAMessage) {
+	async download(msg: WAMessage, maxBytes: number) {
 		// Lewat socket supaya memakai server media dari WhatsApp dan otomatis minta kirim ulang bila medianya kedaluwarsa.
-		return this.raw.downloadMediaMessage(msg, 'buffer', {})
+		return collect(await this.raw.downloadMediaMessage(msg, 'stream', {}), maxBytes)
 	}
 	async read(keys: WAMessageKey[]) {
 		await this.raw.readMessages(keys)
@@ -243,12 +264,13 @@ export class BaileysEngine extends Engine {
 		const result = await this.raw.groupParticipantsUpdate(jid, members, action)
 		return result.map((r, i) => ({ jid: r.jid ?? members[i]!, ok: String(r.status) === '200', status: Number(r.status) }))
 	}
-	async groupUpdate(jid: string, { name, desc, announce, locked, ephemeral }: Parameters<Engine['groupUpdate']>[1]) {
+	async groupUpdate(jid: string, { name, desc, announce, locked, ephemeral, approval }: Parameters<Engine['groupUpdate']>[1]) {
 		if (name !== undefined) await this.raw.groupUpdateSubject(jid, name)
 		if (desc !== undefined) await this.raw.groupUpdateDescription(jid, desc)
 		if (announce !== undefined) await this.raw.groupSettingUpdate(jid, announce ? 'announcement' : 'not_announcement')
 		if (locked !== undefined) await this.raw.groupSettingUpdate(jid, locked ? 'locked' : 'unlocked')
 		if (ephemeral !== undefined) await this.raw.groupToggleEphemeral(jid, ephemeral)
+		if (approval !== undefined) await this.raw.groupJoinApprovalMode(jid, approval ? 'on' : 'off')
 	}
 	async groupInviteCode(jid: string, revoke = false) {
 		return (await (revoke ? this.raw.groupRevokeInvite(jid) : this.raw.groupInviteCode(jid))) ?? ''
@@ -258,5 +280,33 @@ export class BaileysEngine extends Engine {
 	}
 	async groupLeave(jid: string) {
 		await this.raw.groupLeave(jid)
+	}
+	async groupRequests(jid: string) {
+		return (await this.raw.groupRequestParticipantsList(jid)).map((r: Record<string, string>) => ({
+			jid: r.jid!,
+			// `requestor` bisa orang yang mengajak, jadi nomornya hanya dipakai bila memang orang yang sama.
+			phone: phoneOf(r.phone_number, r.jid, r.requestor === r.jid ? r.requestor_pn : undefined), at: r.request_time ? new Date(Number(r.request_time) * 1000) : undefined, method: r.request_method
+		}))
+	}
+	async groupRequestsUpdate(jid: string, members: string[], action: 'approve' | 'reject') {
+		const result = await this.raw.groupRequestParticipantsUpdate(jid, members, action)
+		return result.map((r, i) => ({ jid: r.jid ?? members[i]!, ok: String(r.status) === '200', status: Number(r.status) }))
+	}
+	async channelInfo(by: 'jid' | 'invite', key: string) {
+		const info = await this.raw.newsletterMetadata(by, key)
+		if (!info) throw new Error(`[habibih] channel "${key}" tidak ditemukan`)
+		return toChannelInfo(info)
+	}
+	async channelCreate(name: string, description?: string) {
+		return toChannelInfo(await this.raw.newsletterCreate(name, description))
+	}
+	async channelUpdate(jid: string, { name, description, picture }: Parameters<Engine['channelUpdate']>[1]) {
+		if (name !== undefined) await this.raw.newsletterUpdateName(jid, name)
+		if (description !== undefined) await this.raw.newsletterUpdateDescription(jid, description)
+		if (picture) await this.raw.newsletterUpdatePicture(jid, picture)
+	}
+	async channelAction(jid: string, action: ChannelAction) {
+		const { raw } = this
+		await { follow: raw.newsletterFollow, unfollow: raw.newsletterUnfollow, mute: raw.newsletterMute, unmute: raw.newsletterUnmute }[action](jid)
 	}
 }

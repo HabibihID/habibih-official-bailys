@@ -3,7 +3,7 @@ import { watch } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LimitedMap } from './util.js';
+import { LimitedMap, MB, MediaTooLargeError } from './util.js';
 export const defaultReplies = {
     owner: 'Command ini khusus owner bot.',
     group: 'Command ini cuma bisa dipakai di grup.',
@@ -12,6 +12,7 @@ export const defaultReplies = {
     botAdmin: 'Jadikan bot admin dulu supaya command ini bisa jalan.',
     cooldown: s => `Tunggu ${s} detik lagi ya.`,
     usage: example => `Cara pakai: ${example}`,
+    tooLarge: mb => `File terlalu besar, maksimal ${mb} MB.`,
     error: 'Maaf, ada error waktu menjalankan command ini.'
 };
 const namesOf = (c) => [c.name].flat().map(n => n.toLowerCase());
@@ -116,9 +117,12 @@ export class CommandRouter {
                 m.react('').catch(() => { });
         }
         catch (e) {
-            this.client.reportError(e, `command ${m.command}`);
             if (c.loading)
                 m.react('❌').catch(() => { });
+            // Kesalahan pemakai, bukan bug: cukup dijawab.
+            if (e instanceof MediaTooLargeError)
+                return void (await m.reply(this.replies.tooLarge(Math.round(e.maxBytes / MB))).catch(() => { }));
+            this.client.reportError(e, `command ${m.command}`);
             if (this.replies.error)
                 await m.reply(this.replies.error).catch(() => { });
         }

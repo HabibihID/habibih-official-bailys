@@ -32,8 +32,17 @@ export declare class SafeEmitter<Events extends Record<string, any[]>> {
     removeAllListeners(): this;
     emit<E extends keyof Events & string>(event: E, ...args: Events[E]): boolean;
 }
-/** Baca media dari sumber apa pun menjadi Buffer. */
-export declare const loadMedia: (input: MediaInput) => Promise<Buffer>;
+/** Media melebihi batas. `code` tetap `MEDIA_TOO_LARGE` supaya mudah dicek di script. */
+export declare class MediaTooLargeError extends Error {
+    readonly maxBytes: number;
+    readonly code = "MEDIA_TOO_LARGE";
+    constructor(maxBytes: number);
+}
+export declare const MB: number;
+/** Kumpulkan stream menjadi Buffer; berhenti begitu melewati batas, jadi memori tidak sempat penuh. */
+export declare const collect: (stream: AsyncIterable<any>, maxBytes?: number) => Promise<Buffer>;
+/** Baca media dari sumber apa pun menjadi Buffer, paling besar `maxBytes`. */
+export declare const loadMedia: (input: MediaInput, maxBytes?: number) => Promise<Buffer>;
 /** Tebak mimetype dari byte awal file. */
 export declare const sniffMime: (b: Buffer) => string | undefined;
 /** Jalankan ffmpeg. Lokasi biner bisa diganti lewat env FFMPEG_PATH. */

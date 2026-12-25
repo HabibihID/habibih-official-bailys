@@ -81,8 +81,30 @@ export class SafeEmitter {
         return listeners.length > 0;
     }
 }
-/** Baca media dari sumber apa pun menjadi Buffer. */
-export const loadMedia = async (input) => {
+/** Media melebihi batas. `code` tetap `MEDIA_TOO_LARGE` supaya mudah dicek di script. */
+export class MediaTooLargeError extends Error {
+    maxBytes;
+    code = 'MEDIA_TOO_LARGE';
+    constructor(maxBytes) {
+        super(`[habibih] file melebihi batas ${Math.round((maxBytes / MB) * 10) / 10} MB`);
+        this.maxBytes = maxBytes;
+    }
+}
+export const MB = 1024 * 1024;
+/** Kumpulkan stream menjadi Buffer; berhenti begitu melewati batas, jadi memori tidak sempat penuh. */
+export const collect = async (stream, maxBytes = Infinity) => {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+        size += chunk.length;
+        if (size > maxBytes)
+            throw new MediaTooLargeError(maxBytes);
+        chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+};
+/** Baca media dari sumber apa pun menjadi Buffer, paling besar `maxBytes`. */
+export const loadMedia = async (input, maxBytes = Infinity) => {
     if (Buffer.isBuffer(input))
         return input;
     if (input instanceof Uint8Array)
@@ -97,16 +119,17 @@ export const loadMedia = async (input) => {
             const res = await fetch(source, { signal: AbortSignal.timeout(60_000) });
             if (!res.ok)
                 throw new Error(`[habibih] gagal ambil media (${res.status}) ${source}`);
-            return Buffer.from(await res.arrayBuffer());
+            if (Number(res.headers.get('content-length') ?? 0) > maxBytes) {
+                await res.body?.cancel();
+                throw new MediaTooLargeError(maxBytes);
+            }
+            return res.body ? collect(res.body, maxBytes) : Buffer.alloc(0);
         }
         if (source.startsWith('data:'))
             return Buffer.from(source.slice(source.indexOf(',') + 1), 'base64');
         source = createReadStream(source.startsWith('file:') ? new URL(source) : source);
     }
-    const chunks = [];
-    for await (const chunk of source)
-        chunks.push(Buffer.from(chunk));
-    return Buffer.concat(chunks);
+    return collect(source, maxBytes);
 };
 /** Tebak mimetype dari byte awal file. */
 export const sniffMime = (b) => {

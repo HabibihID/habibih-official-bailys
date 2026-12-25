@@ -82,8 +82,8 @@ const animated = async (input, crop) => {
     throw new Error('[habibih] video terlalu besar untuk stiker, coba yang lebih pendek');
 };
 /** Gambar, GIF, video, atau WebP → stiker WebP 512×512. */
-export const toSticker = async (media, options = {}) => {
-    const input = await loadMedia(media);
+export const toSticker = async (media, options = {}, maxBytes) => {
+    const input = await loadMedia(media, maxBytes);
     const mime = sniffMime(input) ?? '';
     let webp;
     if (mime === 'image/webp')

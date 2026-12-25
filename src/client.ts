@@ -7,11 +7,12 @@ import { sendAlbum, type AlbumItem } from './album.js'
 import { CommandRouter, defaultReplies, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js'
 import { normalizeContent, warnButtons, type FriendlyContent, type MediaInput } from './content.js'
 import { BaileysEngine } from './engine/baileys.js'
-import type { CallInfo, CloseInfo, Engine, GroupInfo, Me, ParticipantAction, ParticipantResult } from './engine/types.js'
+import type { CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult } from './engine/types.js'
 import { Message, type SendOptions } from './message.js'
+import { PollStore } from './polls.js'
 import { createProxyAgent } from './proxy.js'
 import { toSticker, toVoiceNote, type StickerOptions } from './sticker.js'
-import { bareJid, isGroup, LimitedMap, loadMedia, normalizePhone, SafeEmitter, sleep, sniffMime, toJid, type ILogger } from './util.js'
+import { bareJid, isGroup, LimitedMap, loadMedia, MB, normalizePhone, SafeEmitter, sleep, sniffMime, toJid, type ILogger } from './util.js'
 
 export type ClientOptions = {
 	/** Nama sesi. Tiap nomor WhatsApp pakai nama berbeda. Default `main`. */
@@ -40,6 +41,8 @@ export type ClientOptions = {
 	autoRead?: boolean
 	/** Ganti kalimat bawaan (khusus admin, cooldown, dll). `error: ''` mematikan balasan error. */
 	replies?: Partial<Replies>
+	/** Batas media yang dimuat ke memori, dalam MB. File lebih besar ditolak. Default 100. */
+	maxMediaMB?: number
 	/** Alamat proxy, mis. `http://user:pass@host:8080` atau `socks5h://host:1080`. Kosongkan bila server tersambung langsung. */
 	proxy?: string
 	/** Berapa lama pesan ditahan saat koneksi putus sebelum dianggap gagal (ms). Default 60000, 0 = langsung gagal. */
@@ -71,10 +74,13 @@ export type ClientEvents = {
 	vote: [event: { chat: string; voter: string; options: string[]; poll?: Message; key: WAMessageKey }]
 	members: [event: { group: string; action: ParticipantAction; members: string[]; author?: string }]
 	call: [call: CallInfo & { reject(): Promise<void> }]
+	/** Ada yang minta masuk grup. Bot harus admin. */
+	joinRequest: [request: JoinRequest & { group: string; approve(): Promise<ParticipantResult[]>; reject(): Promise<ParticipantResult[]> }]
 	error: [error: unknown, where: string]
 }
 
 type Waiter = { promise: Promise<Message | null>; cancel(): void }
+type Requester = string | JoinRequest
 const MINUTE = 60_000
 /** Isi yang bukan pesan chat; reaksi, vote, hapus, dan edit punya event sendiri. */
 const NOT_CHAT = new Set(['unknown', 'senderKeyDistribution', 'protocol', 'reaction', 'encReaction', 'pollUpdate', 'keepInChat', 'pinInChat', 'secretEncrypted', 'encEventResponse', 'messageContextInfo'])
@@ -92,7 +98,11 @@ export class Client extends SafeEmitter<ClientEvents> {
 	private readonly waiters = new Map<string, (m: Message | null) => void>()
 	private readonly watchers: FSWatcher[] = []
 	/** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
-	private readonly queue: { deadline: number; resolve(): void; reject(e: Error): void }[] = []
+	private readonly queue: { order: number; deadline: number; resolve(): void; reject(e: Error): void }[] = []
+	/** Pengiriman susulan per chat, dijalankan satu per satu supaya urutannya tetap. */
+	private readonly replays = new Map<string, Promise<unknown>>()
+	private sendCount = 0
+	private polls?: PollStore
 	private queueTimer?: NodeJS.Timeout
 	/** Alasan koneksi berhenti untuk seterusnya, bila ada. */
 	private halted?: string = 'client.start() belum dipanggil'
@@ -108,6 +118,8 @@ export class Client extends SafeEmitter<ClientEvents> {
 		this.commands = new CommandRouter(this, prefix instanceof RegExp ? prefix : [prefix].flat(), { ...defaultReplies, ...options.replies })
 	}
 
+	/** @internal */
+	get maxMediaBytes(): number { return (this.options.maxMediaMB ?? 100) * MB }
 	get me(): Me | undefined { return this.engine?.me }
 
 	/** @internal */
@@ -126,8 +138,10 @@ export class Client extends SafeEmitter<ClientEvents> {
 	async start(): Promise<this> {
 		await this.engine?.stop()
 		const { session = 'main', sessionsDir = './sessions', engine = 'baileys', logger, phone, proxy, maxLoginRounds = 5, engineOptions } = this.options
+		const dir = join(sessionsDir, session)
+		this.polls = new PollStore(dir)
 		const config = {
-			dir: join(sessionsDir, session),
+			dir, maxMediaBytes: this.maxMediaBytes,
 			logger: logger ?? (pino({ level: 'silent' }) as unknown as ILogger),
 			usePairingCode: !!phone, maxLoginRounds, options: engineOptions,
 			agent: proxy ? await createProxyAgent(proxy) : undefined,
@@ -159,6 +173,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 		for (const resolve of [...this.waiters.values()]) resolve(null)
 		this.halt('bot dihentikan')
 		await this.engine?.stop()
+		this.polls?.flush()
 	}
 	/** Keluar dari perangkat tertaut dan hapus sesi. */
 	async logout(): Promise<void> {
@@ -189,7 +204,10 @@ export class Client extends SafeEmitter<ClientEvents> {
 		})
 		engine.on('error', e => this.reportError(e, 'engine'))
 		;(engine as any).onListenerError = (e: unknown, event: string) => this.reportError(e, `engine ${event}`)
-		engine.on('sent', msg => void this.seen.set(msg.key.id ?? '', msg))
+		engine.on('sent', msg => {
+			this.seen.set(msg.key.id ?? '', msg)
+			this.polls?.remember(new Message(this, msg))
+		})
 		engine.on('message', msg => this.receive(msg))
 		engine.on('reaction', (key, emoji, by) => void this.emit('reaction', { chat: by.remoteJid ?? key.remoteJid ?? '', sender: authorOf(by), emoji, key, message: this.lookup(key) }))
 		engine.on('delete', (key, by) => void this.emit('delete', { chat: key.remoteJid ?? '', sender: authorOf(by), key, message: this.lookup(key) }))
@@ -205,11 +223,15 @@ export class Client extends SafeEmitter<ClientEvents> {
 			this.emit('members', { group, action, members, author })
 		})
 		engine.on('group', group => void this.groupCache.delete(group))
+		engine.on('joinRequest', (group, request) => {
+			const g = this.group(group)
+			this.emit('joinRequest', { ...request, group, approve: () => g.approve(request), reject: () => g.reject(request) })
+		})
 		engine.on('call', call => void this.emit('call', { ...call, reject: () => engine.rejectCall(call) }))
 	}
 
 	private lookup(key: WAMessageKey): Message | undefined {
-		const msg = this.seen.get(key.id ?? '')
+		const msg = this.seen.get(key.id ?? '') ?? this.polls?.find(key.id ?? '')
 		return msg && new Message(this, msg)
 	}
 
@@ -220,6 +242,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 		const m = new Message(this, raw)
 		if (!m.content || NOT_CHAT.has(m.type)) return
 		this.seen.set(id, raw)
+		this.polls?.remember(m)
 		if (this.options.autoRead && !m.fromMe) m.read().catch(() => {})
 		this.emit('message', m)
 		if (m.fromMe && !this.options.self) return
@@ -292,12 +315,13 @@ export class Client extends SafeEmitter<ClientEvents> {
 		this.halted ??= reason
 		for (const q of this.queue.splice(0)) q.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`))
 	}
-	/** Selesai begitu koneksi siap. Yang menunggu lebih dulu juga dilayani lebih dulu. */
-	private whenConnected(deadline: number): Promise<void> {
+	/** Selesai begitu koneksi siap, sesuai urutan pengiriman. Hasil `true` berarti sempat menunggu. */
+	private whenConnected(order: number, deadline: number): Promise<boolean> {
 		if (this.halted) return Promise.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`))
-		if (this.engine.connected && !this.queue.length) return Promise.resolve()
+		if (this.engine.connected && !this.queue.length) return Promise.resolve(false)
 		return new Promise((resolve, reject) => {
-			this.queue.push({ deadline, resolve, reject })
+			this.queue.push({ order, deadline, resolve: () => resolve(true), reject })
+			this.queue.sort((a, b) => a.order - b.order)
 			this.queueTimer ??= setInterval(() => this.drain(), 50)
 		})
 	}
@@ -311,6 +335,14 @@ export class Client extends SafeEmitter<ClientEvents> {
 		clearInterval(this.queueTimer)
 		this.queueTimer = undefined
 	}
+	private replay<T>(jid: string, send: () => Promise<T>): Promise<T> {
+		const result = (this.replays.get(jid) ?? Promise.resolve()).then(send)
+		const settled = result.catch(() => {}).then(() => {
+			if (this.replays.get(jid) === settled) this.replays.delete(jid)
+		})
+		this.replays.set(jid, settled)
+		return result
+	}
 	/**
 	 * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
 	 * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
@@ -318,12 +350,14 @@ export class Client extends SafeEmitter<ClientEvents> {
 	 */
 	async deliver(jid: string, content: AnyMessageContent, options: MiscMessageGenerationOptions = {}): Promise<WAMessage | undefined> {
 		const deadline = Date.now() + (this.options.queueTimeout ?? MINUTE)
+		const order = this.sendCount++
 		let messageId = options.messageId
 		for (;;) {
-			await this.whenConnected(deadline)
+			const waited = await this.whenConnected(order, deadline)
 			messageId ??= generateMessageIDV2(this.me?.id)
+			const send = () => this.engine.send(jid, content, { ...options, messageId })
 			try {
-				return await this.engine.send(jid, content, { ...options, messageId })
+				return await (waited ? this.replay(jid, send) : send())
 			} catch (e) {
 				await sleep(20)
 				if (this.engine.connected || this.halted || Date.now() >= deadline) throw e
@@ -343,7 +377,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 	private async prepare(content: AnyMessageContent): Promise<AnyMessageContent> {
 		const c = content as any
 		if (!c.audio || c.mimetype) return content
-		let audio = await loadMedia(c.audio)
+		let audio = await loadMedia(c.audio, this.maxMediaBytes)
 		let mimetype = sniffMime(audio)
 		if (c.ptt && mimetype !== 'audio/ogg; codecs=opus') {
 			audio = await toVoiceNote(audio)
@@ -359,7 +393,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 	}
 	/** Gambar / GIF / video pendek → stiker, lengkap dengan nama pack dan author. */
 	async sendSticker(jid: string, media: MediaInput, { pack, author, emojis, crop, ...options }: SendOptions & StickerOptions = {}): Promise<Message> {
-		return this.send(jid, { sticker: await toSticker(media, { pack, author, emojis, crop }) }, options)
+		return this.send(jid, { sticker: await toSticker(media, { pack, author, emojis, crop }, this.maxMediaBytes) }, options)
 	}
 	/** Posting status/story ke daftar kontak yang boleh melihat. */
 	sendStatus(content: FriendlyContent, viewers: string[], options: SendOptions = {}): Promise<Message> {
@@ -379,7 +413,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 		return this.engine.avatar(toJid(jid))
 	}
 	async setAvatar(image: MediaInput, group?: string): Promise<void> {
-		await this.engine.setAvatar(group ?? this.me!.id, await loadMedia(image))
+		await this.engine.setAvatar(group ?? this.me!.id, await loadMedia(image, this.maxMediaBytes))
 	}
 	setProfile(profile: { name?: string; about?: string }): Promise<void> { return this.engine.setProfile(profile) }
 	block(jid: string): Promise<void> { return this.engine.block(toJid(jid), true) }
@@ -421,6 +455,10 @@ export class Client extends SafeEmitter<ClientEvents> {
 			this.groupCache.delete(jid)
 			return result
 		}
+		const decide = (action: 'approve' | 'reject') => async (who: Requester | readonly Requester[]): Promise<ParticipantResult[]> => {
+			const jids = [who].flat().map(w => toJid(typeof w === 'string' ? w : (w as JoinRequest).jid))
+			return jids.length ? e.groupRequestsUpdate(jid, jids, action) : []
+		}
 		const update = async (change: Parameters<Engine['groupUpdate']>[1]) => {
 			await e.groupUpdate(jid, change)
 			this.groupCache.delete(jid)
@@ -442,6 +480,13 @@ export class Client extends SafeEmitter<ClientEvents> {
 			setDisappearing: (seconds: number) => update({ ephemeral: seconds }),
 			link: async () => `https://chat.whatsapp.com/${await e.groupInviteCode(jid)}`,
 			revokeLink: async () => `https://chat.whatsapp.com/${await e.groupInviteCode(jid, true)}`,
+			/** Anggota baru harus disetujui admin (`true`) atau bebas masuk (`false`). */
+			setApproval: (on: boolean) => update({ approval: on }),
+			/** Daftar orang yang menunggu persetujuan. */
+			requests: () => e.groupRequests(jid),
+			/** Terima permintaan: satu JID, beberapa JID, atau hasil `requests()`. */
+			approve: decide('approve'),
+			reject: decide('reject'),
 			leave: () => e.groupLeave(jid),
 			/** Mention semua anggota tanpa menampilkan daftar nama. */
 			hideTag: async (content: FriendlyContent, options?: SendOptions) => {
@@ -452,6 +497,34 @@ export class Client extends SafeEmitter<ClientEvents> {
 	}
 	groups(): Promise<GroupInfo[]> { return this.engine.groups() }
 	createGroup(name: string, members: string[]): Promise<GroupInfo> { return this.engine.groupCreate(name, members.map(toJid)) }
+	// ── Channel ────────────────────────────────────────────────
+
+	/** Semua aksi channel. Terima JID (`…@newsletter`) atau link `https://whatsapp.com/channel/…`. */
+	channel(idOrLink: string) {
+		const e = this.engine
+		const key = idOrLink.trim()
+		const invite = key.endsWith('@newsletter') ? undefined : key.replace(/^https?:\/\/(www\.)?whatsapp\.com\/channel\//, '').split(/[/?#]/)[0]!
+		const info = () => (invite ? e.channelInfo('invite', invite) : e.channelInfo('jid', key))
+		let resolved: Promise<string> | undefined
+		const id = () => {
+			if (!invite) return Promise.resolve(key)
+			resolved ??= info().then(c => c.id)
+			resolved.catch(() => { resolved = undefined })
+			return resolved
+		}
+		const act = (action: Parameters<Engine['channelAction']>[1]) => async () => e.channelAction(await id(), action)
+		return {
+			info,
+			/** Kirim ke channel. Bot harus owner atau admin channel. */
+			send: async (content: FriendlyContent, options?: SendOptions) => this.send(await id(), content, options),
+			follow: act('follow'), unfollow: act('unfollow'), mute: act('mute'), unmute: act('unmute'),
+			setName: async (name: string) => e.channelUpdate(await id(), { name }),
+			setDescription: async (description: string) => e.channelUpdate(await id(), { description }),
+			setAvatar: async (image: MediaInput) => e.channelUpdate(await id(), { picture: await loadMedia(image, this.maxMediaBytes) })
+		}
+	}
+	createChannel(name: string, description?: string): Promise<ChannelInfo> { return this.engine.channelCreate(name, description) }
+
 	/** Gabung lewat link undangan atau kodenya. */
 	joinGroup(link: string): Promise<string> {
 		return this.engine.groupJoin(link.trim().replace(/^https?:\/\/chat\.whatsapp\.com\//, '').split(/[?/]/)[0]!)

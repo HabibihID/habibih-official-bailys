@@ -39,6 +39,8 @@ export type Replies = {
     botAdmin: string;
     cooldown: (seconds: number) => string;
     usage: (example: string) => string;
+    /** Media melebihi `maxMediaMB`. */
+    tooLarge: (maxMB: number) => string;
     error: string;
 };
 export declare const defaultReplies: Replies;

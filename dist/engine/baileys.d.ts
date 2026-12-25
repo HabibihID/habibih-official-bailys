@@ -1,6 +1,6 @@
 import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
 import { type HabibihSocket } from '../socket.js';
-import { Engine, type CallInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
+import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
 export declare class BaileysEngine extends Engine {
     private readonly config;
     readonly name = "baileys";
@@ -24,7 +24,7 @@ export declare class BaileysEngine extends Engine {
     logout(): Promise<void>;
     requestPairingCode(phone: string, custom?: string): Promise<string>;
     send(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage | undefined>;
-    download(msg: WAMessage): Promise<Buffer<ArrayBufferLike>>;
+    download(msg: WAMessage, maxBytes: number): Promise<Buffer<ArrayBufferLike>>;
     read(keys: WAMessageKey[]): Promise<void>;
     presence(state: Parameters<Engine['presence']>[0], jid?: string): Promise<void>;
     rejectCall(call: CallInfo): Promise<void>;
@@ -44,8 +44,23 @@ export declare class BaileysEngine extends Engine {
         ok: boolean;
         status: number;
     }[]>;
-    groupUpdate(jid: string, { name, desc, announce, locked, ephemeral }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
+    groupUpdate(jid: string, { name, desc, announce, locked, ephemeral, approval }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
     groupInviteCode(jid: string, revoke?: boolean): Promise<string>;
     groupJoin(code: string): Promise<string>;
     groupLeave(jid: string): Promise<void>;
+    groupRequests(jid: string): Promise<{
+        jid: string;
+        phone: string | undefined;
+        at: Date | undefined;
+        method: string;
+    }[]>;
+    groupRequestsUpdate(jid: string, members: string[], action: 'approve' | 'reject'): Promise<{
+        jid: string;
+        ok: boolean;
+        status: number;
+    }[]>;
+    channelInfo(by: 'jid' | 'invite', key: string): Promise<ChannelInfo>;
+    channelCreate(name: string, description?: string): Promise<ChannelInfo>;
+    channelUpdate(jid: string, { name, description, picture }: Parameters<Engine['channelUpdate']>[1]): Promise<void>;
+    channelAction(jid: string, action: ChannelAction): Promise<void>;
 }

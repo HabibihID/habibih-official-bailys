@@ -17,6 +17,28 @@ export type GroupInfo = {
 }
 export type ParticipantAction = 'add' | 'remove' | 'promote' | 'demote'
 export type ParticipantResult = { jid: string; ok: boolean; status: number }
+export type JoinRequest = {
+	/** Pakai ini untuk `approve()` / `reject()`. */
+	jid: string
+	/** Nomor HP, bila WhatsApp memberikannya. */
+	phone?: string
+	at?: Date
+	/** `invite_link`, `non_admin_add`, atau `linked_group_join`. */
+	method?: string
+}
+export type ChannelInfo = {
+	id: string
+	name: string
+	description?: string
+	followers?: number
+	link?: string
+	/** Peran bot: `OWNER`, `ADMIN`, `SUBSCRIBER`, atau `GUEST`. */
+	role?: string
+	verified: boolean
+	/** Data asli dari mesin yang dipakai. */
+	raw: unknown
+}
+export type ChannelAction = 'follow' | 'unfollow' | 'mute' | 'unmute'
 export type CloseInfo = { reason: string; code?: number; willReconnect: boolean }
 export type CallInfo = { id: string; from: string; phone?: string; isVideo: boolean; isGroup: boolean }
 
@@ -38,6 +60,7 @@ export type EngineEvents = {
 	participants: [group: string, action: ParticipantAction, participants: string[], author?: string]
 	group: [group: string]
 	call: [call: CallInfo]
+	joinRequest: [group: string, request: JoinRequest]
 	error: [error: unknown]
 }
 
@@ -50,6 +73,8 @@ export type EngineConfig = {
 	maxLoginRounds: number
 	getMessage(key: WAMessageKey): WAMessage | undefined
 	getGroup(jid: string): GroupInfo | undefined
+	/** Batas media yang dimuat ke memori. */
+	maxMediaBytes: number
 	/** Agent proxy untuk semua koneksi ke WhatsApp. */
 	agent?: Agent
 	/** Diteruskan langsung ke makeWASocket / WaClient. */
@@ -68,7 +93,7 @@ export abstract class Engine extends SafeEmitter<EngineEvents> {
 	abstract logout(): Promise<void>
 	abstract requestPairingCode(phone: string, custom?: string): Promise<string>
 	abstract send(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage | undefined>
-	abstract download(msg: WAMessage): Promise<Buffer>
+	abstract download(msg: WAMessage, maxBytes: number): Promise<Buffer>
 	abstract read(keys: WAMessageKey[]): Promise<void>
 	abstract presence(state: 'composing' | 'recording' | 'paused' | 'available' | 'unavailable', jid?: string): Promise<void>
 	abstract rejectCall(call: CallInfo): Promise<void>
@@ -81,8 +106,14 @@ export abstract class Engine extends SafeEmitter<EngineEvents> {
 	abstract groups(): Promise<GroupInfo[]>
 	abstract groupCreate(name: string, members: string[]): Promise<GroupInfo>
 	abstract groupMembers(jid: string, members: string[], action: ParticipantAction): Promise<ParticipantResult[]>
-	abstract groupUpdate(jid: string, change: { name?: string; desc?: string; announce?: boolean; locked?: boolean; ephemeral?: number }): Promise<void>
+	abstract groupUpdate(jid: string, change: { name?: string; desc?: string; announce?: boolean; locked?: boolean; ephemeral?: number; approval?: boolean }): Promise<void>
 	abstract groupInviteCode(jid: string, revoke?: boolean): Promise<string>
 	abstract groupJoin(code: string): Promise<string>
 	abstract groupLeave(jid: string): Promise<void>
+	abstract groupRequests(jid: string): Promise<JoinRequest[]>
+	abstract groupRequestsUpdate(jid: string, members: string[], action: 'approve' | 'reject'): Promise<ParticipantResult[]>
+	abstract channelInfo(by: 'jid' | 'invite', key: string): Promise<ChannelInfo>
+	abstract channelCreate(name: string, description?: string): Promise<ChannelInfo>
+	abstract channelUpdate(jid: string, change: { name?: string; description?: string; picture?: Buffer }): Promise<void>
+	abstract channelAction(jid: string, action: ChannelAction): Promise<void>
 }

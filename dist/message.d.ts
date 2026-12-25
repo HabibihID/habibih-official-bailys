@@ -43,6 +43,8 @@ export declare class Message {
     get timestamp(): number;
     get isMedia(): boolean;
     get mimetype(): string;
+    /** Ukuran media dalam byte menurut pengirim; 0 bila bukan media. Pesan yang dibalas: `m.quoted.fileSize`. */
+    get fileSize(): number;
     get isViewOnce(): boolean;
     /** Teks yang terlihat di tombol yang diklik. */
     get label(): string;
@@ -63,8 +65,10 @@ export declare class Message {
     edit(text: string): Promise<void>;
     forward(jid: string): Promise<Message>;
     pin(seconds?: 86400 | 604800 | 2592000): Promise<void>;
-    /** Unduh media pesan ini, atau media dari pesan yang dibalas. */
-    download(): Promise<Buffer>;
+    /** Unduh media pesan ini, atau media dari pesan yang dibalas. Ditolak bila melebihi `maxMediaMB`. */
+    download({ maxMB }?: {
+        maxMB?: number;
+    }): Promise<Buffer>;
     read(): Promise<void>;
     typing(): Promise<void>;
     recording(): Promise<void>;

@@ -4,7 +4,7 @@ import {
 } from 'baileys'
 import type { Client } from './client.js'
 import type { FriendlyContent } from './content.js'
-import { bareJid, isGroup, isPn, jidUser, normalizePhone } from './util.js'
+import { bareJid, isGroup, isPn, jidUser, MB, MediaTooLargeError, normalizePhone } from './util.js'
 
 const MEDIA_TYPES: Record<string, string> = {
 	imageMessage: 'image', videoMessage: 'video', ptvMessage: 'video', audioMessage: 'audio', documentMessage: 'document', stickerMessage: 'sticker'
@@ -73,6 +73,8 @@ export class Message {
 	get timestamp(): number { return Number(this.raw.messageTimestamp ?? 0) * 1000 }
 	get isMedia(): boolean { return ['image', 'video', 'audio', 'document', 'sticker'].includes(this.type) }
 	get mimetype(): string { return (Object.values(this.content ?? {}).find((v: any) => v?.mimetype) as any)?.mimetype ?? '' }
+	/** Ukuran media dalam byte menurut pengirim; 0 bila bukan media. Pesan yang dibalas: `m.quoted.fileSize`. */
+	get fileSize(): number { return Number((Object.values(this.content ?? {}).find((v: any) => v?.fileLength) as any)?.fileLength ?? 0) }
 	get isViewOnce(): boolean {
 		const m: any = this.raw.message
 		return !!(m?.viewOnceMessage || m?.viewOnceMessageV2 || m?.viewOnceMessageV2Extension || this.raw.key.isViewOnce)
@@ -138,11 +140,13 @@ export class Message {
 	async pin(seconds: 86400 | 604800 | 2592000 = 86400): Promise<void> {
 		await this.client.deliver(this.chat, { pin: this.key, type: 1, time: seconds })
 	}
-	/** Unduh media pesan ini, atau media dari pesan yang dibalas. */
-	download(): Promise<Buffer> {
+	/** Unduh media pesan ini, atau media dari pesan yang dibalas. Ditolak bila melebihi `maxMediaMB`. */
+	async download({ maxMB }: { maxMB?: number } = {}): Promise<Buffer> {
 		const source = this.isMedia ? this : this.quoted
-		if (!source?.isMedia) return Promise.reject(new Error('[habibih] pesan ini tidak berisi media'))
-		return this.client.engine.download(source.raw)
+		if (!source?.isMedia) throw new Error('[habibih] pesan ini tidak berisi media')
+		const maxBytes = maxMB === undefined ? this.client.maxMediaBytes : maxMB * MB
+		if (source.fileSize > maxBytes) throw new MediaTooLargeError(maxBytes)
+		return this.client.engine.download(source.raw, maxBytes)
 	}
 	read(): Promise<void> { return this.client.engine.read([this.key]) }
 	typing(): Promise<void> { return this.client.engine.presence('composing', this.chat) }

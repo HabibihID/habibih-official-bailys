@@ -1,15 +1,27 @@
 import { buildGroupNotification, buildIqResult } from '@zapo-js/fake-server'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import sharp from 'sharp'
-import { Client, sleep } from '../dist/index.js'
+import { Client, proto, sleep } from '../dist/index.js'
 import { antiCall, antiLink, welcome } from '../dist/plugins/index.js'
 import { BOT, engineOptions, NEW, NEW_LID, once, pairedBot, tmp, USER } from './helper.js'
 
 const GROUP = '120363000000000001@g.us'
+const CHANNEL = '120363999999999999@newsletter'
+const requested = (jid, attrs) => ({ tag: 'membership_approval_request', attrs: { jid, request_method: 'invite_link', request_time: '1700000000', ...attrs } })
+
+/** Suara poll terenkripsi seperti yang dibuat HP asli. */
+const encryptVote = (pollId, secret, creator, voter, options) => {
+	const hmac = (key, data) => createHmac('sha256', key).update(data).digest()
+	const key = hmac(hmac(Buffer.alloc(32), secret), Buffer.concat([...[pollId, creator, voter, 'Poll Vote'].map(s => Buffer.from(s)), Buffer.from([1])]))
+	const iv = randomBytes(12)
+	const cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(`${pollId}\0${voter}`))
+	const plain = proto.Message.PollVoteMessage.encode({ selectedOptions: options.map(o => createHash('sha256').update(o).digest()) }).finish()
+	return { encPayload: Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]), encIv: iv }
+}
 const png = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#0a0' } }).png().toBuffer()
 
 for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
@@ -200,6 +212,75 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 		bot.pipeline.sendStanza = send
 	})
 
+	test('media melebihi batas ditolak sebelum dan saat diunduh', async () => {
+		const small = await bot.server.publishMediaBlob({ mediaType: 'image', plaintext: randomBytes(300_000) })
+		const image = fileLength => ({ imageMessage: { mimetype: 'image/png', url: bot.server.mediaUrl(small.path), directPath: small.path, mediaKey: small.mediaKey, fileSha256: small.fileSha256, fileEncSha256: small.fileEncSha256, fileLength } })
+		const next = async message => (await Promise.all([once(client, 'message'), peer.sendMessage(message)]))[0]
+		const honest = await next(image(300_000))
+		assert.equal(honest.fileSize, 300_000)
+		assert.equal((await honest.download()).length, 300_000)
+		await assert.rejects(honest.download({ maxMB: 0.1 }), { code: 'MEDIA_TOO_LARGE' })
+		// Pengirim yang berbohong soal ukuran tetap dihentikan di tengah unduhan.
+		await assert.rejects((await next(image(10))).download({ maxMB: 0.1 }), { code: 'MEDIA_TOO_LARGE' })
+		client.command('unduh', m => m.download({ maxMB: 0.1 }))
+		assert.match(text(await receive(() => peer.sendMessage({ imageMessage: { ...image(300_000).imageMessage, caption: '.unduh' } }))), /terlalu besar/)
+	})
+
+	test('permintaan masuk grup: daftar, event, terima, tolak, mode persetujuan', async () => {
+		const [a, b] = ['6285555555551@s.whatsapp.net', '9005555555552@lid']
+		const actions = []
+		bot.server.registerIqHandler({ xmlns: 'w:g2', type: 'get', childTag: 'membership_approval_requests' }, iq => ({ ...buildIqResult(iq), content: [{ tag: 'membership_approval_requests', attrs: {}, content: [requested(a), requested(b, { requestor: b, requestor_pn: '6285555555552@s.whatsapp.net' })] }] }))
+		bot.server.registerIqHandler({ xmlns: 'w:g2', type: 'set', childTag: 'membership_requests_action' }, iq => {
+			const action = iq.content[0].content[0]
+			const jids = action.content.map(p => p.attrs.jid)
+			actions.push([action.tag, jids])
+			return { ...buildIqResult(iq), content: [{ tag: 'membership_requests_action', attrs: {}, content: [{ tag: action.tag, attrs: {}, content: jids.map(jid => ({ tag: 'participant', attrs: jid === b ? { jid, error: '404' } : { jid } })) }] }] }
+		})
+		bot.server.registerIqHandler({ xmlns: 'w:g2', type: 'set', childTag: 'membership_approval_mode' }, iq => {
+			actions.push(['mode', iq.content[0].content[0].attrs.state])
+			return buildIqResult(iq)
+		})
+		const g = client.group(GROUP)
+		const list = await g.requests()
+		assert.deepEqual(list.map(r => [r.jid, r.phone, r.method, +r.at]), [[a, '6285555555551', 'invite_link', 1.7e12], [b, '6285555555552', 'invite_link', 1.7e12]])
+		assert.deepEqual(await g.approve(list), [{ jid: a, ok: true, status: 200 }, { jid: b, ok: false, status: 404 }])
+		await g.reject('6285555555551')
+		await g.setApproval(true)
+		assert.deepEqual(await g.approve([]), [])
+		assert.deepEqual(actions, [['approve', [a, b]], ['reject', [a]], ['mode', 'on']])
+
+		const asked = once(client, 'joinRequest')
+		await bot.pipeline.sendStanza(buildGroupNotification({ id: 'N2', groupJid: GROUP, participant: a, children: [{ tag: 'created_membership_requests', attrs: { request_method: 'invite_link' }, content: [{ tag: 'requested_user', attrs: { jid: a } }] }] }))
+		const request = await asked
+		assert.deepEqual([request.group, request.jid, request.phone, request.method], [GROUP, a, '6285555555551', 'invite_link'])
+		await request.approve()
+		assert.deepEqual(actions.at(-1), ['approve', [a]])
+	})
+
+	test('channel: info lewat link, kirim teks/gambar/video, follow, buat, ubah', async () => {
+		const queries = []
+		bot.server.registerIqHandler({ xmlns: 'w:mex' }, iq => {
+			queries.push(JSON.parse(Buffer.from(iq.content[0].content).toString()).variables)
+			const channel = { id: CHANNEL, state: { type: 'ACTIVE' }, thread_metadata: { name: { text: 'Info Toko' }, description: { text: 'Promo' }, invite: 'KODE123', subscribers_count: '42', verification: 'UNVERIFIED', creation_time: '1700000000' }, viewer_metadata: { role: 'OWNER', mute: 'OFF', settings: [] } }
+			const data = Object.fromEntries(['xwa2_newsletter', 'xwa2_newsletter_create', 'xwa2_newsletter_update', 'xwa2_newsletter_join_v2', 'xwa2_newsletter_leave_v2', 'xwa2_newsletter_mute_v2', 'xwa2_newsletter_unmute_v2'].map(k => [k, channel]))
+			return { ...buildIqResult(iq), content: [{ tag: 'result', attrs: {}, content: Buffer.from(JSON.stringify({ data })) }] }
+		})
+		const channel = client.channel('https://whatsapp.com/channel/KODE123?x=1')
+		const { raw, ...info } = await channel.info()
+		assert.deepEqual(info, { id: CHANNEL, name: 'Info Toko', description: 'Promo', followers: 42, link: 'https://whatsapp.com/channel/KODE123', role: 'OWNER', verified: false })
+		for (const [kind, content] of [['extendedTextMessage', 'halo'], ['imageMessage', { image: png, caption: 'c' }], ['videoMessage', { video: '/tmp/habibih-test.mp4', caption: 'c' }]]) {
+			const stanza = new Promise(r => { const off = bot.server.onCapturedStanza(s => s.tag === 'message' && s.attrs.to === CHANNEL && (off(), r(s))) })
+			await channel.send(content)
+			const sent = proto.Message.decode((await stanza).content.find(n => n.tag === 'plaintext').content)
+			assert.ok(sent[kind] || (kind === 'extendedTextMessage' && sent.conversation), kind)
+			if (kind !== 'extendedTextMessage') assert.ok(sent[kind].directPath && !sent[kind].mediaKey?.length, 'media channel tidak dienkripsi')
+		}
+		await channel.follow()
+		await channel.setName('Baru')
+		assert.match(JSON.stringify(queries.at(-1)), /"name":"Baru"/)
+		assert.equal((await client.createChannel('Info Toko', 'Promo')).id, CHANNEL)
+	})
+
 	test('telepon masuk ditolak otomatis', async () => {
 		client.plugin(antiCall({ message: null }))
 		const rejected = bot.server.expectStanza({ tag: 'call' }, { timeoutMs: 10000 })
@@ -252,14 +333,34 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 		assert.equal(new Set(sent.map(s => s.id)).size, 5)
 	})
 
+	let poll, secret
+	const castVote = async (...options) => peer.sendMessage({
+		pollUpdateMessage: { pollCreationMessageKey: { remoteJid: `${BOT}@s.whatsapp.net`, fromMe: false, id: poll.id }, vote: encryptVote(poll.id, secret, `${BOT}@s.whatsapp.net`, USER, options), senderTimestampMs: Date.now() }
+	})
+	test('suara poll terenkripsi terbaca', async () => {
+		const received = await receive(async () => { poll = await client.send(USER, { poll: { name: 'Makan?', options: ['Nasi', 'Mie'] } }) })
+		secret = received.messageContextInfo.messageSecret
+		const vote = once(client, 'vote')
+		await castVote('Mie')
+		assert.deepEqual((await vote).options, ['Mie'])
+	})
+
 	test('sesi tersimpan: nyala ulang tanpa QR', async () => {
 		await client.stop()
 		await assert.rejects(client.send(USER, 'x'), /dihentikan/)
 		const again = new Client({ engine, sessionsDir: bot.sessionsDir, printLogin: false, engineOptions: engineOptions(engine, bot.server) })
 		again.on('qr', () => assert.fail('tidak boleh minta QR lagi'))
 		const ready = once(again, 'ready')
+		const back = bot.server.waitForNextAuthenticatedPipeline(20000)
 		await again.start()
 		assert.equal((await ready).id, `${BOT}@s.whatsapp.net`)
+		bot.pipeline = await back
+		peer.deps.pushStanza = node => bot.pipeline.sendStanza(node)
+		// Bot yang baru menyala tetap mengenali poll lama.
+		const vote = once(again, 'vote')
+		await castVote('Nasi')
+		const v = await vote
+		assert.deepEqual([v.options, v.voter, v.poll.text, v.poll.id], [['Nasi'], USER, 'Makan?', poll.id])
 		await again.stop()
 		assert.deepEqual(bot.errors, [])
 	})

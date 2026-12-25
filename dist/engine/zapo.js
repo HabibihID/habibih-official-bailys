@@ -1,12 +1,13 @@
 import { buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive, wrapGroupStatusMessage } from 'baileys';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bareJid, isGroup, isLid, isPn, LimitedMap, loadMedia, sniffMime } from '../util.js';
+import { bareJid, collect, isGroup, isLid, isPn, LimitedMap, loadMedia, sniffMime } from '../util.js';
 import { toImage, toSticker } from '../sticker.js';
 import { Engine } from './types.js';
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
 const DEFAULT_MIME = { image: 'image/jpeg', video: 'video/mp4', audio: 'audio/mpeg', document: 'application/octet-stream', sticker: 'image/webp' };
 const ALBUM_CHILD = 1;
+const SECRET_TTL = 30 * 24 * 60 * 60_000;
 const toGroupInfo = (g) => ({
     id: g.jid, name: g.subject, desc: g.desc, owner: g.ownerPhoneNumber ?? g.owner, announce: g.announce, locked: g.restrict, raw: g,
     participants: g.participants.map(p => ({
@@ -17,6 +18,15 @@ const toGroupInfo = (g) => ({
         superadmin: p.isSuperAdmin
     }))
 });
+const toChannelInfo = (c) => ({
+    id: c.jid, name: c.name ?? '', description: c.description || undefined, followers: c.subscribersCount,
+    link: c.invite && `https://whatsapp.com/channel/${c.invite}`, role: c.viewerRole, verified: c.verification === 'VERIFIED', raw: c
+});
+const childOf = (node, tag) => (Array.isArray(node?.content) ? node.content.find(n => n.tag === tag) : undefined);
+const phoneOf = (...jids) => {
+    const pn = jids.find(isPn);
+    return pn && bareJid(pn).split('@')[0];
+};
 const toWAMessage = (e) => ({ key: { ...e.key }, message: e.message, pushName: e.pushName, messageTimestamp: e.timestampSeconds });
 /** Logger zapo memakai urutan (pesan, konteks); pino memakai (konteks, pesan). */
 const adaptLogger = (log) => {
@@ -54,9 +64,18 @@ export class ZapoEngine extends Engine {
         const { agent } = this.config;
         await mkdir(this.config.dir, { recursive: true });
         const db = 'sqlite';
+        const backend = sqlite.createSqliteStore({ path: join(this.config.dir, 'zapo.sqlite'), cacheTtlMs: { messageSecretMs: SECRET_TTL } });
+        const messageSecret = sessionId => {
+            const secrets = backend.caches.messageSecret(sessionId);
+            // zapo mengosongkan cache ini tiap ditutup. Dibiarkan utuh; saat logout seluruh file database dihapus.
+            secrets.clear = async () => { };
+            return secrets;
+        };
         const store = zapo.createStore({
-            backends: { sqlite: sqlite.createSqliteStore({ path: join(this.config.dir, 'zapo.sqlite') }) },
-            providers: { auth: db, signal: db, preKey: db, session: db, identity: db, senderKey: db, appState: db, privacyToken: db, messages: 'none', threads: 'none', contacts: 'none' }
+            backends: { sqlite: { ...backend, caches: { ...backend.caches, messageSecret } } },
+            providers: { auth: db, signal: db, preKey: db, session: db, identity: db, senderKey: db, appState: db, privacyToken: db, messages: 'none', threads: 'none', contacts: 'none' },
+            // Kunci pembuka suara poll & reaksi terenkripsi; disimpan supaya tetap terbaca setelah restart.
+            cacheProviders: { messageSecret: db }
         });
         this.store = store;
         this.raw = new zapo.WaClient({ history: { enabled: false }, recoverFromClientTooOld: true, ...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent } } : {}), ...this.config.options, store, sessionId: 'default' }, adaptLogger(this.config.logger));
@@ -149,6 +168,14 @@ export class ZapoEngine extends Engine {
             if (['add', 'remove', 'promote', 'demote'].includes(e.action)) {
                 this.emit('participants', e.groupJid, e.action, (e.participants ?? []).flatMap(p => p.jid ?? []), e.authorJid);
             }
+            else if (e.action === 'created_membership_requests') {
+                const requests = e.membershipRequests?.length ? e.membershipRequests : [{ jid: e.authorJid, phoneJid: undefined }];
+                for (const r of requests) {
+                    const jid = r.jid ?? r.phoneJid;
+                    if (jid)
+                        this.emit('joinRequest', e.groupJid, { jid, phone: phoneOf(r.phoneJid, jid), at: new Date(), method: e.requestMethod });
+                }
+            }
             else
                 this.emit('group', e.groupJid);
         });
@@ -183,12 +210,15 @@ export class ZapoEngine extends Engine {
     requestPairingCode(phone, custom) {
         return this.raw.auth.requestPairingCode(phone, true, custom);
     }
+    load(media) {
+        return loadMedia(media, this.config.maxMediaBytes);
+    }
     /** Isi postingan status grup. Bungkusnya harus dibuat sendiri karena zapo belum punya tipe khusus. */
     async groupStatus(c, options) {
         let message;
         const kind = ['image', 'video', 'audio'].find(k => c[k]);
         if (kind) {
-            const media = await loadMedia(c[kind]);
+            const media = await this.load(c[kind]);
             const mimetype = c.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
             const up = await this.raw.message.upload(media, { type: kind === 'audio' && c.ptt ? 'ptt' : kind, mimetype });
             const extra = Object.fromEntries(['caption', 'seconds', 'ptt', 'gifPlayback', 'width', 'height'].flatMap(k => (c[k] === undefined ? [] : [[k, c[k]]])));
@@ -203,7 +233,7 @@ export class ZapoEngine extends Engine {
     }
     prepareMedia = async (input) => {
         const kind = MEDIA_KINDS.find(k => k in input);
-        const media = await loadMedia(input[kind]);
+        const media = await this.load(input[kind]);
         const mimetype = input.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
         const up = await this.raw.message.upload(media, { type: kind, mimetype });
         return { [`${kind}Message`]: { ...up, mimetype, ...('fileName' in input ? { fileName: input.fileName } : {}) } };
@@ -228,7 +258,7 @@ export class ZapoEngine extends Engine {
         for (const kind of MEDIA_KINDS) {
             if (!c[kind])
                 continue;
-            const media = await loadMedia(c[kind]);
+            const media = await this.load(c[kind]);
             const mimetype = c.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
             const { caption, fileName, gifPlayback, ptt, seconds, isAnimated, width, height } = c;
             const extra = Object.fromEntries(Object.entries({ caption, fileName, gifPlayback, ptt, seconds, isAnimated, width, height }).filter(([, v]) => v !== undefined));
@@ -248,12 +278,12 @@ export class ZapoEngine extends Engine {
         }
         if (c.stickerPack) {
             const { name, publisher, cover, stickers, packId, description } = c.stickerPack;
-            const image = await loadMedia(cover);
+            const image = await this.load(cover);
             return {
                 type: 'sticker-pack', name, publisher, stickerPackId: packId ?? crypto.randomUUID(), ...(description ? { packDescription: description } : {}),
                 trayIcon: { media: await toImage(image, 'png', 96), fileName: 'tray.png' },
                 coverThumbnail: await toImage(image, 'jpg', 252),
-                stickers: await Promise.all(stickers.map(async (s, i) => ({ media: await toSticker(await loadMedia(s.data)), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
+                stickers: await Promise.all(stickers.map(async (s, i) => ({ media: await toSticker(await this.load(s.data)), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
             };
         }
         const interactive = c.interactive ?? (c.replyButtons && replyButtonsToInteractive(c.replyButtons));
@@ -296,6 +326,13 @@ export class ZapoEngine extends Engine {
             opts.contextInfo = { raw: { ...c.contextInfo, ...(c.mentionAll ? { nonJidMentions: 1 } : {}) } };
         if (options.groupStatus)
             opts.customNodes = [{ tag: 'meta', attrs: { is_group_status: 'true' } }];
+        if (c.react && jid.endsWith('@newsletter')) {
+            const serverId = Number(c.react.key.server_id ?? c.react.key.serverId);
+            if (!serverId)
+                throw new Error('[habibih] reaksi channel butuh pesan yang diterima dari channel itu');
+            const { stanzaId } = await this.raw.newsletter.react({ newsletterJid: jid, parentMessageServerId: serverId, reactionCode: c.react.text ?? '', revoke: !c.react.text });
+            return { key: { remoteJid: jid, id: stanzaId, fromMe: true } };
+        }
         const converted = options.groupStatus && !c.delete && !c.react ? await this.groupStatus(c, options) : await this.convert(jid, c, opts);
         const result = jid === 'status@broadcast'
             ? await this.raw.status.send({ content: converted, recipients: options.statusJidList ?? [], options: opts })
@@ -304,8 +341,10 @@ export class ZapoEngine extends Engine {
         this.outgoing.delete(result.id);
         return { key: { remoteJid: jid, id: result.id, fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) };
     }
-    async download(msg) {
-        return Buffer.from(await this.raw.message.downloadBytes(msg.message));
+    async download(msg, maxBytes) {
+        const source = msg.message;
+        const channel = msg.key.remoteJid?.endsWith('@newsletter');
+        return collect(await (channel ? this.raw.newsletter.downloadMedia(source) : this.raw.message.download(source)), maxBytes);
     }
     async read(keys) {
         for (const k of keys)
@@ -356,7 +395,7 @@ export class ZapoEngine extends Engine {
         const run = { add: g.addParticipants, remove: g.removeParticipants, promote: g.promoteParticipants, demote: g.demoteParticipants }[action];
         return (await run(jid, members)).map(r => ({ jid: r.jid, ok: r.status === 'ok', status: r.code }));
     }
-    async groupUpdate(jid, { name, desc, announce, locked, ephemeral }) {
+    async groupUpdate(jid, { name, desc, announce, locked, ephemeral, approval }) {
         const g = this.raw.group;
         if (name !== undefined)
             await g.setSubject(jid, name);
@@ -368,6 +407,8 @@ export class ZapoEngine extends Engine {
             await g.setSetting(jid, 'restrict', locked);
         if (ephemeral !== undefined)
             await g.setEphemeralDuration(jid, ephemeral);
+        if (approval !== undefined)
+            await g.setSetting(jid, 'membership_approval_mode', approval);
     }
     async groupInviteCode(jid, revoke = false) {
         return revoke ? (await this.raw.group.revokeInvite(jid)).code : this.raw.group.queryInviteCode(jid);
@@ -377,5 +418,40 @@ export class ZapoEngine extends Engine {
     }
     async groupLeave(jid) {
         await this.raw.group.leaveGroup([jid]);
+    }
+    async groupRequests(jid) {
+        return (await this.raw.group.queryMembershipApprovalRequests(jid)).map(r => ({
+            jid: r.jid, phone: phoneOf(r.jid, r.requestor === r.jid ? r.requestorPhone : undefined), at: r.requestTime ? new Date(r.requestTime * 1000) : undefined, method: r.requestMethod
+        }));
+    }
+    async groupRequestsUpdate(jid, members, action) {
+        // Fungsi bawaan zapo tidak mengembalikan hasil per orang, jadi permintaannya dikirim langsung.
+        const result = await this.raw.lowlevel.query({
+            tag: 'iq', attrs: { to: jid, type: 'set', xmlns: 'w:g2' },
+            content: [{ tag: 'membership_requests_action', attrs: {}, content: [{ tag: action, attrs: {}, content: members.map(m => ({ tag: 'participant', attrs: { jid: m } })) }] }]
+        });
+        if (result.attrs.type === 'error')
+            throw new Error(`[habibih] WhatsApp menolak permintaan (${childOf(result, 'error')?.attrs.code ?? '?'})`);
+        const done = childOf(childOf(result, 'membership_requests_action'), action)?.content;
+        return (Array.isArray(done) ? done : []).map((p, i) => ({ jid: p.attrs.jid ?? members[i], ok: !p.attrs.error, status: Number(p.attrs.error ?? 200) }));
+    }
+    async channelInfo(by, key) {
+        const info = await (by === 'jid' ? this.raw.newsletter.fetch(key) : this.raw.newsletter.fetchByInvite(key));
+        if (!info.jid)
+            throw new Error(`[habibih] channel "${key}" tidak ditemukan`);
+        return toChannelInfo(info);
+    }
+    async channelCreate(name, description) {
+        return toChannelInfo(await this.raw.newsletter.create({ name, description }));
+    }
+    async channelUpdate(jid, change) {
+        await this.raw.newsletter.update(jid, change);
+    }
+    async channelAction(jid, action) {
+        const n = this.raw.newsletter;
+        if (action === 'follow' || action === 'unfollow')
+            await n[action](jid);
+        else
+            await n.mute({ newsletterJid: jid, mute: action === 'mute' });
     }
 }

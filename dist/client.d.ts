@@ -2,7 +2,7 @@ import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessa
 import { type AlbumItem } from './album.js';
 import { CommandRouter, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js';
 import { type FriendlyContent, type MediaInput } from './content.js';
-import type { CallInfo, CloseInfo, Engine, GroupInfo, Me, ParticipantAction, ParticipantResult } from './engine/types.js';
+import type { CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult } from './engine/types.js';
 import { Message, type SendOptions } from './message.js';
 import { type StickerOptions } from './sticker.js';
 import { SafeEmitter, type ILogger } from './util.js';
@@ -33,6 +33,8 @@ export type ClientOptions = {
     autoRead?: boolean;
     /** Ganti kalimat bawaan (khusus admin, cooldown, dll). `error: ''` mematikan balasan error. */
     replies?: Partial<Replies>;
+    /** Batas media yang dimuat ke memori, dalam MB. File lebih besar ditolak. Default 100. */
+    maxMediaMB?: number;
     /** Alamat proxy, mis. `http://user:pass@host:8080` atau `socks5h://host:1080`. Kosongkan bila server tersambung langsung. */
     proxy?: string;
     /** Berapa lama pesan ditahan saat koneksi putus sebelum dianggap gagal (ms). Default 60000, 0 = langsung gagal. */
@@ -92,12 +94,19 @@ export type ClientEvents = {
     call: [call: CallInfo & {
         reject(): Promise<void>;
     }];
+    /** Ada yang minta masuk grup. Bot harus admin. */
+    joinRequest: [request: JoinRequest & {
+        group: string;
+        approve(): Promise<ParticipantResult[]>;
+        reject(): Promise<ParticipantResult[]>;
+    }];
     error: [error: unknown, where: string];
 };
 type Waiter = {
     promise: Promise<Message | null>;
     cancel(): void;
 };
+type Requester = string | JoinRequest;
 export declare class Client extends SafeEmitter<ClientEvents> {
     /** Mesin yang dipakai. `client.engine.raw` = socket Baileys / WaClient asli. */
     engine: Engine;
@@ -111,10 +120,16 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     private readonly watchers;
     /** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
     private readonly queue;
+    /** Pengiriman susulan per chat, dijalankan satu per satu supaya urutannya tetap. */
+    private readonly replays;
+    private sendCount;
+    private polls?;
     private queueTimer?;
     /** Alasan koneksi berhenti untuk seterusnya, bila ada. */
     private halted?;
     constructor(options?: ClientOptions);
+    /** @internal */
+    get maxMediaBytes(): number;
     get me(): Me | undefined;
     /** @internal */
     reportError(error: unknown, where: string): void;
@@ -145,9 +160,10 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     }): Promise<number>;
     isOwner(m: Message): boolean;
     private halt;
-    /** Selesai begitu koneksi siap. Yang menunggu lebih dulu juga dilayani lebih dulu. */
+    /** Selesai begitu koneksi siap, sesuai urutan pengiriman. Hasil `true` berarti sempat menunggu. */
     private whenConnected;
     private drain;
+    private replay;
     /**
      * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
      * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
@@ -205,12 +221,33 @@ export declare class Client extends SafeEmitter<ClientEvents> {
         setDisappearing: (seconds: number) => Promise<void>;
         link: () => Promise<string>;
         revokeLink: () => Promise<string>;
+        /** Anggota baru harus disetujui admin (`true`) atau bebas masuk (`false`). */
+        setApproval: (on: boolean) => Promise<void>;
+        /** Daftar orang yang menunggu persetujuan. */
+        requests: () => Promise<JoinRequest[]>;
+        /** Terima permintaan: satu JID, beberapa JID, atau hasil `requests()`. */
+        approve: (who: Requester | readonly Requester[]) => Promise<ParticipantResult[]>;
+        reject: (who: Requester | readonly Requester[]) => Promise<ParticipantResult[]>;
         leave: () => Promise<void>;
         /** Mention semua anggota tanpa menampilkan daftar nama. */
         hideTag: (content: FriendlyContent, options?: SendOptions) => Promise<Message>;
     };
     groups(): Promise<GroupInfo[]>;
     createGroup(name: string, members: string[]): Promise<GroupInfo>;
+    /** Semua aksi channel. Terima JID (`…@newsletter`) atau link `https://whatsapp.com/channel/…`. */
+    channel(idOrLink: string): {
+        info: () => Promise<ChannelInfo>;
+        /** Kirim ke channel. Bot harus owner atau admin channel. */
+        send: (content: FriendlyContent, options?: SendOptions) => Promise<Message>;
+        follow: () => Promise<void>;
+        unfollow: () => Promise<void>;
+        mute: () => Promise<void>;
+        unmute: () => Promise<void>;
+        setName: (name: string) => Promise<void>;
+        setDescription: (description: string) => Promise<void>;
+        setAvatar: (image: MediaInput) => Promise<void>;
+    };
+    createChannel(name: string, description?: string): Promise<ChannelInfo>;
     /** Gabung lewat link undangan atau kodenya. */
     joinGroup(link: string): Promise<string>;
 }

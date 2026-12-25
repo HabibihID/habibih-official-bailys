@@ -7,9 +7,10 @@ import { CommandRouter, defaultReplies } from './commands.js';
 import { normalizeContent, warnButtons } from './content.js';
 import { BaileysEngine } from './engine/baileys.js';
 import { Message } from './message.js';
+import { PollStore } from './polls.js';
 import { createProxyAgent } from './proxy.js';
 import { toSticker, toVoiceNote } from './sticker.js';
-import { bareJid, isGroup, LimitedMap, loadMedia, normalizePhone, SafeEmitter, sleep, sniffMime, toJid } from './util.js';
+import { bareJid, isGroup, LimitedMap, loadMedia, MB, normalizePhone, SafeEmitter, sleep, sniffMime, toJid } from './util.js';
 const MINUTE = 60_000;
 /** Isi yang bukan pesan chat; reaksi, vote, hapus, dan edit punya event sendiri. */
 const NOT_CHAT = new Set(['unknown', 'senderKeyDistribution', 'protocol', 'reaction', 'encReaction', 'pollUpdate', 'keepInChat', 'pinInChat', 'secretEncrypted', 'encEventResponse', 'messageContextInfo']);
@@ -27,6 +28,10 @@ export class Client extends SafeEmitter {
     watchers = [];
     /** Pengiriman yang menunggu koneksi, urut sesuai datangnya. */
     queue = [];
+    /** Pengiriman susulan per chat, dijalankan satu per satu supaya urutannya tetap. */
+    replays = new Map();
+    sendCount = 0;
+    polls;
     queueTimer;
     /** Alasan koneksi berhenti untuk seterusnya, bila ada. */
     halted = 'client.start() belum dipanggil';
@@ -43,6 +48,8 @@ export class Client extends SafeEmitter {
         const { prefix = ['.', '!', '/', '#'] } = options;
         this.commands = new CommandRouter(this, prefix instanceof RegExp ? prefix : [prefix].flat(), { ...defaultReplies, ...options.replies });
     }
+    /** @internal */
+    get maxMediaBytes() { return (this.options.maxMediaMB ?? 100) * MB; }
     get me() { return this.engine?.me; }
     /** @internal */
     reportError(error, where) {
@@ -62,8 +69,10 @@ export class Client extends SafeEmitter {
     async start() {
         await this.engine?.stop();
         const { session = 'main', sessionsDir = './sessions', engine = 'baileys', logger, phone, proxy, maxLoginRounds = 5, engineOptions } = this.options;
+        const dir = join(sessionsDir, session);
+        this.polls = new PollStore(dir);
         const config = {
-            dir: join(sessionsDir, session),
+            dir, maxMediaBytes: this.maxMediaBytes,
             logger: logger ?? pino({ level: 'silent' }),
             usePairingCode: !!phone, maxLoginRounds, options: engineOptions,
             agent: proxy ? await createProxyAgent(proxy) : undefined,
@@ -97,6 +106,7 @@ export class Client extends SafeEmitter {
             resolve(null);
         this.halt('bot dihentikan');
         await this.engine?.stop();
+        this.polls?.flush();
     }
     /** Keluar dari perangkat tertaut dan hapus sesi. */
     async logout() {
@@ -129,7 +139,10 @@ export class Client extends SafeEmitter {
         });
         engine.on('error', e => this.reportError(e, 'engine'));
         engine.onListenerError = (e, event) => this.reportError(e, `engine ${event}`);
-        engine.on('sent', msg => void this.seen.set(msg.key.id ?? '', msg));
+        engine.on('sent', msg => {
+            this.seen.set(msg.key.id ?? '', msg);
+            this.polls?.remember(new Message(this, msg));
+        });
         engine.on('message', msg => this.receive(msg));
         engine.on('reaction', (key, emoji, by) => void this.emit('reaction', { chat: by.remoteJid ?? key.remoteJid ?? '', sender: authorOf(by), emoji, key, message: this.lookup(key) }));
         engine.on('delete', (key, by) => void this.emit('delete', { chat: key.remoteJid ?? '', sender: authorOf(by), key, message: this.lookup(key) }));
@@ -145,10 +158,14 @@ export class Client extends SafeEmitter {
             this.emit('members', { group, action, members, author });
         });
         engine.on('group', group => void this.groupCache.delete(group));
+        engine.on('joinRequest', (group, request) => {
+            const g = this.group(group);
+            this.emit('joinRequest', { ...request, group, approve: () => g.approve(request), reject: () => g.reject(request) });
+        });
         engine.on('call', call => void this.emit('call', { ...call, reject: () => engine.rejectCall(call) }));
     }
     lookup(key) {
-        const msg = this.seen.get(key.id ?? '');
+        const msg = this.seen.get(key.id ?? '') ?? this.polls?.find(key.id ?? '');
         return msg && new Message(this, msg);
     }
     async receive(raw) {
@@ -160,6 +177,7 @@ export class Client extends SafeEmitter {
         if (!m.content || NOT_CHAT.has(m.type))
             return;
         this.seen.set(id, raw);
+        this.polls?.remember(m);
         if (this.options.autoRead && !m.fromMe)
             m.read().catch(() => { });
         this.emit('message', m);
@@ -234,14 +252,15 @@ export class Client extends SafeEmitter {
         for (const q of this.queue.splice(0))
             q.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`));
     }
-    /** Selesai begitu koneksi siap. Yang menunggu lebih dulu juga dilayani lebih dulu. */
-    whenConnected(deadline) {
+    /** Selesai begitu koneksi siap, sesuai urutan pengiriman. Hasil `true` berarti sempat menunggu. */
+    whenConnected(order, deadline) {
         if (this.halted)
             return Promise.reject(new Error(`[habibih] pesan tidak terkirim: ${this.halted}`));
         if (this.engine.connected && !this.queue.length)
-            return Promise.resolve();
+            return Promise.resolve(false);
         return new Promise((resolve, reject) => {
-            this.queue.push({ deadline, resolve, reject });
+            this.queue.push({ order, deadline, resolve: () => resolve(true), reject });
+            this.queue.sort((a, b) => a.order - b.order);
             this.queueTimer ??= setInterval(() => this.drain(), 50);
         });
     }
@@ -259,6 +278,15 @@ export class Client extends SafeEmitter {
         clearInterval(this.queueTimer);
         this.queueTimer = undefined;
     }
+    replay(jid, send) {
+        const result = (this.replays.get(jid) ?? Promise.resolve()).then(send);
+        const settled = result.catch(() => { }).then(() => {
+            if (this.replays.get(jid) === settled)
+                this.replays.delete(jid);
+        });
+        this.replays.set(jid, settled);
+        return result;
+    }
     /**
      * Kirim konten resmi Baileys lewat mesin. Saat koneksi putus, pesan ditahan lalu dikirim setelah pulih.
      * ID pesan tetap sama di tiap percobaan supaya penerima tidak melihat pesan ganda.
@@ -266,12 +294,14 @@ export class Client extends SafeEmitter {
      */
     async deliver(jid, content, options = {}) {
         const deadline = Date.now() + (this.options.queueTimeout ?? MINUTE);
+        const order = this.sendCount++;
         let messageId = options.messageId;
         for (;;) {
-            await this.whenConnected(deadline);
+            const waited = await this.whenConnected(order, deadline);
             messageId ??= generateMessageIDV2(this.me?.id);
+            const send = () => this.engine.send(jid, content, { ...options, messageId });
             try {
-                return await this.engine.send(jid, content, { ...options, messageId });
+                return await (waited ? this.replay(jid, send) : send());
             }
             catch (e) {
                 await sleep(20);
@@ -293,7 +323,7 @@ export class Client extends SafeEmitter {
         const c = content;
         if (!c.audio || c.mimetype)
             return content;
-        let audio = await loadMedia(c.audio);
+        let audio = await loadMedia(c.audio, this.maxMediaBytes);
         let mimetype = sniffMime(audio);
         if (c.ptt && mimetype !== 'audio/ogg; codecs=opus') {
             audio = await toVoiceNote(audio);
@@ -309,7 +339,7 @@ export class Client extends SafeEmitter {
     }
     /** Gambar / GIF / video pendek → stiker, lengkap dengan nama pack dan author. */
     async sendSticker(jid, media, { pack, author, emojis, crop, ...options } = {}) {
-        return this.send(jid, { sticker: await toSticker(media, { pack, author, emojis, crop }) }, options);
+        return this.send(jid, { sticker: await toSticker(media, { pack, author, emojis, crop }, this.maxMediaBytes) }, options);
     }
     /** Posting status/story ke daftar kontak yang boleh melihat. */
     sendStatus(content, viewers, options = {}) {
@@ -330,7 +360,7 @@ export class Client extends SafeEmitter {
         return this.engine.avatar(toJid(jid));
     }
     async setAvatar(image, group) {
-        await this.engine.setAvatar(group ?? this.me.id, await loadMedia(image));
+        await this.engine.setAvatar(group ?? this.me.id, await loadMedia(image, this.maxMediaBytes));
     }
     setProfile(profile) { return this.engine.setProfile(profile); }
     block(jid) { return this.engine.block(toJid(jid), true); }
@@ -372,6 +402,10 @@ export class Client extends SafeEmitter {
             this.groupCache.delete(jid);
             return result;
         };
+        const decide = (action) => async (who) => {
+            const jids = [who].flat().map(w => toJid(typeof w === 'string' ? w : w.jid));
+            return jids.length ? e.groupRequestsUpdate(jid, jids, action) : [];
+        };
         const update = async (change) => {
             await e.groupUpdate(jid, change);
             this.groupCache.delete(jid);
@@ -393,6 +427,13 @@ export class Client extends SafeEmitter {
             setDisappearing: (seconds) => update({ ephemeral: seconds }),
             link: async () => `https://chat.whatsapp.com/${await e.groupInviteCode(jid)}`,
             revokeLink: async () => `https://chat.whatsapp.com/${await e.groupInviteCode(jid, true)}`,
+            /** Anggota baru harus disetujui admin (`true`) atau bebas masuk (`false`). */
+            setApproval: (on) => update({ approval: on }),
+            /** Daftar orang yang menunggu persetujuan. */
+            requests: () => e.groupRequests(jid),
+            /** Terima permintaan: satu JID, beberapa JID, atau hasil `requests()`. */
+            approve: decide('approve'),
+            reject: decide('reject'),
             leave: () => e.groupLeave(jid),
             /** Mention semua anggota tanpa menampilkan daftar nama. */
             hideTag: async (content, options) => {
@@ -403,6 +444,33 @@ export class Client extends SafeEmitter {
     }
     groups() { return this.engine.groups(); }
     createGroup(name, members) { return this.engine.groupCreate(name, members.map(toJid)); }
+    // ── Channel ────────────────────────────────────────────────
+    /** Semua aksi channel. Terima JID (`…@newsletter`) atau link `https://whatsapp.com/channel/…`. */
+    channel(idOrLink) {
+        const e = this.engine;
+        const key = idOrLink.trim();
+        const invite = key.endsWith('@newsletter') ? undefined : key.replace(/^https?:\/\/(www\.)?whatsapp\.com\/channel\//, '').split(/[/?#]/)[0];
+        const info = () => (invite ? e.channelInfo('invite', invite) : e.channelInfo('jid', key));
+        let resolved;
+        const id = () => {
+            if (!invite)
+                return Promise.resolve(key);
+            resolved ??= info().then(c => c.id);
+            resolved.catch(() => { resolved = undefined; });
+            return resolved;
+        };
+        const act = (action) => async () => e.channelAction(await id(), action);
+        return {
+            info,
+            /** Kirim ke channel. Bot harus owner atau admin channel. */
+            send: async (content, options) => this.send(await id(), content, options),
+            follow: act('follow'), unfollow: act('unfollow'), mute: act('mute'), unmute: act('unmute'),
+            setName: async (name) => e.channelUpdate(await id(), { name }),
+            setDescription: async (description) => e.channelUpdate(await id(), { description }),
+            setAvatar: async (image) => e.channelUpdate(await id(), { picture: await loadMedia(image, this.maxMediaBytes) })
+        };
+    }
+    createChannel(name, description) { return this.engine.channelCreate(name, description); }
     /** Gabung lewat link undangan atau kodenya. */
     joinGroup(link) {
         return this.engine.groupJoin(link.trim().replace(/^https?:\/\/chat\.whatsapp\.com\//, '').split(/[?/]/)[0]);
