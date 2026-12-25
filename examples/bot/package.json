@@ -1,0 +1,9 @@
+{
+  "name": "bot-habibih",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=20.19.0" },
+  "dependencies": { "habibih-official-bailys": "https://github.com/HabibihID/habibih-official-bailys/archive/refs/heads/main.tar.gz" }
+}

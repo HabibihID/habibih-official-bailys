@@ -1,0 +1,10 @@
+// Semua export Baileys tetap tersedia; export di bawah ini menambah atau menggantinya.
+export * from 'baileys';
+export { makeWASocket, makeWASocket as default } from './socket.js';
+export { Client, qrToBuffer, qrToDataURL } from './client.js';
+export { Message } from './message.js';
+export { normalizeContent, toButton } from './content.js';
+export { addStickerMetadata, stickerToImage, toMp3, toSticker, toVoiceNote } from './sticker.js';
+export { JsonDB } from './db.js';
+export { bareJid, ffmpeg, loadMedia, normalizePhone, sleep, sniffMime, tag, toJid } from './util.js';
+export { crashGuard } from './guard.js';

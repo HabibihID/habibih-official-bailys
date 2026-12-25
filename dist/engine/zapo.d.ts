@@ -1,0 +1,51 @@
+import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
+import type { WaClient } from 'zapo-js';
+import { Engine, type CallInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
+export declare class ZapoEngine extends Engine {
+    private readonly config;
+    readonly name = "zapo";
+    raw: WaClient;
+    private store?;
+    private stopping;
+    private attempt;
+    private rounds;
+    private timer?;
+    constructor(config: EngineConfig);
+    get me(): Me | undefined;
+    start(): Promise<void>;
+    private connect;
+    private closed;
+    private bind;
+    private release;
+    stop(): Promise<void>;
+    logout(): Promise<void>;
+    requestPairingCode(phone: string, custom?: string): Promise<string>;
+    private readonly prepareMedia;
+    /** Terjemahkan konten Baileys ke konten zapo. */
+    private convert;
+    send(jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions): Promise<WAMessage>;
+    download(msg: WAMessage): Promise<Buffer<ArrayBuffer>>;
+    read(keys: WAMessageKey[]): Promise<void>;
+    presence(state: Parameters<Engine['presence']>[0], jid?: string): Promise<void>;
+    rejectCall(call: CallInfo): Promise<void>;
+    exists(phone: string): Promise<string | null>;
+    avatar(jid: string): Promise<string | undefined>;
+    setAvatar(jid: string, image: Buffer): Promise<void>;
+    setProfile({ name, about }: {
+        name?: string;
+        about?: string;
+    }): Promise<void>;
+    block(jid: string, blocked: boolean): Promise<void>;
+    groupInfo(jid: string): Promise<GroupInfo>;
+    groups(): Promise<GroupInfo[]>;
+    groupCreate(name: string, members: string[]): Promise<GroupInfo>;
+    groupMembers(jid: string, members: string[], action: ParticipantAction): Promise<{
+        jid: string;
+        ok: boolean;
+        status: number;
+    }[]>;
+    groupUpdate(jid: string, { name, desc, announce, locked, ephemeral }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
+    groupInviteCode(jid: string, revoke?: boolean): Promise<string>;
+    groupJoin(code: string): Promise<string>;
+    groupLeave(jid: string): Promise<void>;
+}

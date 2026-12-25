@@ -1,0 +1,348 @@
+import { buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive } from 'baileys';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { bareJid, isGroup, isLid, isPn, loadMedia, sniffMime } from '../util.js';
+import { Engine } from './types.js';
+const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
+const DEFAULT_MIME = { image: 'image/jpeg', video: 'video/mp4', audio: 'audio/mpeg', document: 'application/octet-stream', sticker: 'image/webp' };
+const ALBUM_CHILD = 1;
+const toGroupInfo = (g) => ({
+    id: g.jid, name: g.subject, desc: g.desc, owner: g.ownerPhoneNumber ?? g.owner, announce: g.announce, locked: g.restrict, raw: g,
+    participants: g.participants.map(p => ({
+        id: p.jid,
+        lid: isLid(p.jid) ? p.jid : p.lid,
+        pn: isPn(p.jid) ? p.jid : p.phoneNumber,
+        admin: p.isAdmin || p.isSuperAdmin,
+        superadmin: p.isSuperAdmin
+    }))
+});
+const toWAMessage = (e) => ({ key: { ...e.key }, message: e.message, pushName: e.pushName, messageTimestamp: e.timestampSeconds });
+/** Logger zapo memakai urutan (pesan, konteks); pino memakai (konteks, pesan). */
+const adaptLogger = (log) => {
+    const level = (name) => (msg, ctx) => log[name](ctx ?? {}, msg);
+    return { level: log.level, trace: level('trace'), debug: level('debug'), info: level('info'), warn: level('warn'), error: level('error'), child: (o) => adaptLogger(log.child(o)) };
+};
+export class ZapoEngine extends Engine {
+    config;
+    name = 'zapo';
+    raw;
+    store;
+    stopping = false;
+    attempt = 0;
+    rounds = 0;
+    timer;
+    constructor(config) {
+        super();
+        this.config = config;
+    }
+    get me() {
+        const c = this.raw?.getCredentials();
+        return c?.meJid ? { id: bareJid(c.meJid), lid: c.meLid ? bareJid(c.meLid) : undefined, name: c.meDisplayName ?? undefined } : undefined;
+    }
+    async start() {
+        this.stopping = false;
+        this.rounds = this.attempt = 0;
+        const [zapo, sqlite] = await Promise.all([import('zapo-js'), import('@zapo-js/store-sqlite')]).catch(e => {
+            throw new Error('[habibih] mesin zapo butuh paket tambahan: npm i zapo-js @zapo-js/store-sqlite better-sqlite3', { cause: e });
+        });
+        await mkdir(this.config.dir, { recursive: true });
+        const db = 'sqlite';
+        const store = zapo.createStore({
+            backends: { sqlite: sqlite.createSqliteStore({ path: join(this.config.dir, 'zapo.sqlite') }) },
+            providers: { auth: db, signal: db, preKey: db, session: db, identity: db, senderKey: db, appState: db, privacyToken: db, messages: 'none', threads: 'none', contacts: 'none' }
+        });
+        this.store = store;
+        this.raw = new zapo.WaClient({ history: { enabled: false }, recoverFromClientTooOld: true, ...this.config.options, store, sessionId: 'default' }, adaptLogger(this.config.logger));
+        this.bind(this.raw);
+        this.connect();
+    }
+    connect() {
+        this.emit('connecting');
+        // Kegagalan setelah socket terbuka juga datang lewat event `connection`; retry() mengabaikan panggilan ganda.
+        this.raw.connect().catch(e => {
+            if (!this.stopping && !this.timer)
+                this.closed({ reason: String(e?.message ?? e), final: false });
+        });
+    }
+    closed({ reason, code, final }) {
+        if (this.timer)
+            return;
+        const paired = !!this.me;
+        const retry = !this.stopping && !final && (paired || ++this.rounds < this.config.maxLoginRounds);
+        if (retry) {
+            const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.attempt++, 5)) + Math.random() * 250;
+            this.timer = setTimeout(() => {
+                this.timer = undefined;
+                this.connect();
+            }, delay);
+        }
+        this.emit('close', { reason, code, willReconnect: retry });
+    }
+    bind(client) {
+        let codeAsked = false;
+        client.on('auth_qr', ({ qr }) => {
+            if (!this.config.usePairingCode)
+                this.emit('qr', qr);
+            else if (!codeAsked) {
+                codeAsked = true;
+                this.emit('pairable');
+            }
+        });
+        client.on('connection', async (e) => {
+            if (e.status === 'open') {
+                this.attempt = this.rounds = 0;
+                clearTimeout(this.timer);
+                this.timer = undefined;
+                if (this.me)
+                    this.emit('open', this.me);
+                return;
+            }
+            codeAsked = false;
+            const final = e.isLogout || e.reason === 'stream_error_replaced' || e.reason === 'client_disconnected';
+            this.closed({ reason: e.reason, code: typeof e.code === 'number' ? e.code : undefined, final });
+            if (e.isLogout && !this.stopping) {
+                await this.release(true).catch(err => this.emit('error', err));
+                this.emit('logout');
+            }
+        });
+        client.on('message', e => {
+            const reaction = e.message?.reactionMessage;
+            if (reaction)
+                return void this.emit('reaction', reaction.key, reaction.text ?? '', e.key);
+            if (e.message)
+                this.emit('message', toWAMessage(e));
+        });
+        client.on('message_send', e => {
+            if (e.id)
+                this.emit('sent', { key: { remoteJid: e.to, id: e.id, fromMe: true }, message: e.message, messageTimestamp: Math.floor(Date.now() / 1000) });
+        });
+        client.on('message_protocol', e => {
+            const p = e.protocolMessage;
+            const target = { ...e.key, id: p.key?.id ?? '' };
+            if (p.type === 0 || (p.type == null && p.key))
+                this.emit('delete', target, e.key);
+            else if (p.editedMessage)
+                this.emit('edit', target, p.editedMessage);
+        });
+        client.on('message_addon', e => {
+            const target = { ...e.key, id: e.targetMessageId };
+            const d = e.decrypted;
+            if (d.kind === 'reaction')
+                this.emit('reaction', target, d.reaction.text ?? '', e.key);
+            else if (d.kind === 'message_edit')
+                this.emit('edit', target, d.message);
+            else if (d.kind === 'poll_vote')
+                this.emit('vote', target, e.key, [...(d.pollVote.selectedOptions ?? [])]);
+        });
+        client.on('group', e => {
+            if (!e.groupJid)
+                return;
+            if (['add', 'remove', 'promote', 'demote'].includes(e.action)) {
+                this.emit('participants', e.groupJid, e.action, (e.participants ?? []).flatMap(p => p.jid ?? []), e.authorJid);
+            }
+            else
+                this.emit('group', e.groupJid);
+        });
+        client.on('call', e => {
+            if (e.type !== 'offer' || e.offline || !e.callId)
+                return;
+            const from = e.callCreatorJid ?? e.chatJid ?? '';
+            const pn = e.callerPnJid ?? (isPn(from) ? from : undefined);
+            this.emit('call', { id: e.callId, from, phone: pn && bareJid(pn).split('@')[0], isVideo: e.isVideo, isGroup: !!e.groupJid });
+        });
+        client.on('debug_client_error', ({ error }) => this.config.logger.warn({ error }, 'zapo client error'));
+    }
+    async release(clear = false) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        await this.raw?.disconnect().catch(() => { });
+        await this.store?.destroy?.().catch(() => { });
+        this.store = undefined;
+        if (clear)
+            await Promise.all(['', '-wal', '-shm'].map(s => rm(join(this.config.dir, 'zapo.sqlite') + s, { force: true })));
+    }
+    async stop() {
+        this.stopping = true;
+        await this.release();
+    }
+    async logout() {
+        this.stopping = true;
+        await this.raw.logout().catch(() => { });
+        await this.release(true);
+        this.emit('logout');
+    }
+    requestPairingCode(phone, custom) {
+        return this.raw.auth.requestPairingCode(phone, true, custom);
+    }
+    prepareMedia = async (input) => {
+        const kind = MEDIA_KINDS.find(k => k in input);
+        const media = await loadMedia(input[kind]);
+        const mimetype = input.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
+        const up = await this.raw.message.upload(media, { type: kind, mimetype });
+        return { [`${kind}Message`]: { ...up, mimetype, ...('fileName' in input ? { fileName: input.fileName } : {}) } };
+    };
+    /** Terjemahkan konten Baileys ke konten zapo. */
+    async convert(jid, c, options) {
+        if (c.edit)
+            options.editKey = c.edit;
+        if (c.react)
+            return { type: 'reaction', emoji: c.react.text ?? '', target: c.react.key };
+        if (c.delete)
+            return { type: 'revoke', target: c.delete };
+        if (c.pin)
+            return { type: c.type === 2 ? 'unpin' : 'pin', target: c.pin, durationSecs: c.time };
+        if (c.keep || c.unkeep)
+            return { type: c.keep ? 'keep' : 'unkeep', target: c.keep ?? c.unkeep };
+        if (c.forward) {
+            options.forward = true;
+            return c.forward.message;
+        }
+        const association = c.albumParentKey && { messageContextInfo: { messageAssociation: { associationType: ALBUM_CHILD, parentMessageKey: c.albumParentKey } } };
+        for (const kind of MEDIA_KINDS) {
+            if (!c[kind])
+                continue;
+            const media = await loadMedia(c[kind]);
+            const mimetype = c.mimetype ?? sniffMime(media) ?? DEFAULT_MIME[kind];
+            const { caption, fileName, gifPlayback, ptt, seconds, isAnimated, width, height } = c;
+            const extra = Object.fromEntries(Object.entries({ caption, fileName, gifPlayback, ptt, seconds, isAnimated, width, height }).filter(([, v]) => v !== undefined));
+            return { type: kind === 'video' && c.ptv ? 'ptv' : kind, media, mimetype, ...extra, ...association };
+        }
+        if (c.text !== undefined)
+            return { type: 'text', text: c.text };
+        if (c.poll)
+            return { type: 'poll', name: c.poll.name, options: c.poll.values, selectableCount: c.poll.selectableCount ?? 0 };
+        if (c.event) {
+            const { startDate, endDate, location, isCancelled, call, messageSecret, ...rest } = c.event;
+            return {
+                type: 'event', ...rest, startTime: Math.floor(+startDate / 1000), ...(endDate ? { endTime: Math.floor(+endDate / 1000) } : {}),
+                ...(isCancelled ? { isCanceled: true } : {}),
+                ...(location ? { location: { latitude: location.degreesLatitude, longitude: location.degreesLongitude, name: location.name, address: location.address } } : {})
+            };
+        }
+        if (c.stickerPack) {
+            const { name, publisher, cover, stickers, packId, description } = c.stickerPack;
+            return {
+                type: 'sticker-pack', name, publisher, stickerPackId: packId ?? crypto.randomUUID(), ...(description ? { packDescription: description } : {}),
+                trayIcon: { media: await loadMedia(cover), fileName: 'tray.png' },
+                stickers: await Promise.all(stickers.map(async (s, i) => ({ media: await loadMedia(s.data), fileName: `${i}.webp`, emojis: s.emojis ?? [], mimetype: 'image/webp' })))
+            };
+        }
+        const interactive = c.interactive ?? (c.replyButtons && replyButtonsToInteractive(c.replyButtons));
+        if (interactive) {
+            const copy = interactive.nativeFlow?.buttons?.some((b) => b.type === 'cta_copy' || b.name === 'cta_copy');
+            const hasMedia = !!(interactive.header?.image || interactive.header?.video || interactive.header?.document);
+            // Tombol salin di chat pribadi disembunyikan Android/iPhone tanpa bentuk khusus ini.
+            const copyButtonFormat = copy && !isGroup(jid) ? (hasMedia ? 'wrapped' : 'offer') : 'interactive';
+            const flow = interactive.nativeFlow && { nativeFlow: { copyButtonFormat, ...interactive.nativeFlow } };
+            return (await buildInteractiveContent({ ...interactive, ...flow }, this.prepareMedia, this.config.logger));
+        }
+        if (c.list)
+            return { listMessage: buildListMessage(c.list) };
+        return (await generateWAMessageContent(c, {
+            logger: this.config.logger,
+            upload: async () => {
+                throw new Error(`[habibih] konten { ${Object.keys(c).join(', ')} } belum didukung mesin zapo`);
+            }
+        }));
+    }
+    async send(jid, content, options = {}) {
+        const c = content;
+        const opts = {};
+        const { quoted } = options;
+        if (quoted) {
+            const { remoteJid, participant, id } = quoted.key;
+            opts.quote = { id: id, participant: participant ?? (quoted.key.fromMe ? this.me?.id : remoteJid) ?? undefined, remoteJid: remoteJid ?? undefined, message: quoted.message };
+        }
+        if (options.messageId)
+            opts.id = options.messageId;
+        if (options.ephemeralExpiration)
+            opts.expirationSeconds = Number(options.ephemeralExpiration);
+        if (options.scheduledTimestamp)
+            opts.scheduleAt = options.scheduledTimestamp instanceof Date ? Math.floor(options.scheduledTimestamp.getTime() / 1000) : options.scheduledTimestamp;
+        if (c.viewOnce)
+            opts.viewOnce = true;
+        if (c.mentions?.length)
+            opts.mentions = c.mentions;
+        if (c.mentionAll || c.contextInfo)
+            opts.contextInfo = { raw: { ...c.contextInfo, ...(c.mentionAll ? { nonJidMentions: 1 } : {}) } };
+        const converted = await this.convert(jid, c, opts);
+        const result = jid === 'status@broadcast'
+            ? await this.raw.status.send({ content: converted, recipients: options.statusJidList ?? [], options: opts })
+            : await this.raw.message.send(jid, converted, opts);
+        return { key: { remoteJid: jid, id: result.id, fromMe: true }, messageTimestamp: Math.floor(Date.now() / 1000) };
+    }
+    async download(msg) {
+        return Buffer.from(await this.raw.message.downloadBytes(msg.message));
+    }
+    async read(keys) {
+        for (const k of keys)
+            await this.raw.message.sendReceipt(k.remoteJid, k.id, { type: 'read', ...(k.participant ? { participant: k.participant } : {}) });
+    }
+    async presence(state, jid) {
+        if (state === 'available' || state === 'unavailable')
+            return this.raw.presence.send(state);
+        await this.raw.presence.sendChatstate(jid, state === 'recording' ? { state: 'composing', media: 'audio' } : { state });
+    }
+    async rejectCall(call) {
+        await this.raw.lowlevel.sendNode({
+            tag: 'call',
+            attrs: { from: this.raw.getCredentials().meJid, to: call.from },
+            content: [{ tag: 'reject', attrs: { 'call-id': call.id, 'call-creator': call.from, count: '0' } }]
+        });
+    }
+    async exists(phone) {
+        const [hit] = await this.raw.profile.getLidsByPhoneNumbers([phone]);
+        return hit?.exists ? `${phone}@s.whatsapp.net` : null;
+    }
+    async avatar(jid) {
+        return (await this.raw.profile.getProfilePicture(jid, 'image').catch(() => undefined))?.url;
+    }
+    async setAvatar(jid, image) {
+        await this.raw.profile.setProfilePicture(image, isGroup(jid) ? jid : undefined);
+    }
+    async setProfile({ name, about }) {
+        if (name !== undefined)
+            await this.raw.profile.setPushName(name);
+        if (about !== undefined)
+            await this.raw.profile.setStatus(about);
+    }
+    async block(jid, blocked) {
+        await (blocked ? this.raw.privacy.blockUser(jid) : this.raw.privacy.unblockUser(jid));
+    }
+    async groupInfo(jid) {
+        return toGroupInfo(await this.raw.group.queryGroupMetadata(jid));
+    }
+    async groups() {
+        return (await this.raw.group.queryAllGroups()).map(toGroupInfo);
+    }
+    async groupCreate(name, members) {
+        return toGroupInfo(await this.raw.group.createGroup(name, members));
+    }
+    async groupMembers(jid, members, action) {
+        const g = this.raw.group;
+        const run = { add: g.addParticipants, remove: g.removeParticipants, promote: g.promoteParticipants, demote: g.demoteParticipants }[action];
+        return (await run(jid, members)).map(r => ({ jid: r.jid, ok: r.status === 'ok', status: r.code }));
+    }
+    async groupUpdate(jid, { name, desc, announce, locked, ephemeral }) {
+        const g = this.raw.group;
+        if (name !== undefined)
+            await g.setSubject(jid, name);
+        if (desc !== undefined)
+            await g.setDescription(jid, desc || null, (await g.queryGroupMetadata(jid)).descId);
+        if (announce !== undefined)
+            await g.setSetting(jid, 'announcement', announce);
+        if (locked !== undefined)
+            await g.setSetting(jid, 'restrict', locked);
+        if (ephemeral !== undefined)
+            await g.setEphemeralDuration(jid, ephemeral);
+    }
+    async groupInviteCode(jid, revoke = false) {
+        return revoke ? (await this.raw.group.revokeInvite(jid)).code : this.raw.group.queryInviteCode(jid);
+    }
+    async groupJoin(code) {
+        return (await this.raw.group.joinGroupViaLink(code)).groupJid;
+    }
+    async groupLeave(jid) {
+        await this.raw.group.leaveGroup([jid]);
+    }
+}

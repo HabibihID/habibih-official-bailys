@@ -1,0 +1,270 @@
+import { DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore } from 'baileys';
+import { makeWASocket } from '../socket.js';
+import { bareJid, isLid, isPn } from '../util.js';
+import { openAuth } from './auth.js';
+import { Engine } from './types.js';
+const toGroupInfo = (g) => ({
+    id: g.id, name: g.subject, desc: g.desc, owner: g.ownerPn ?? g.owner, announce: !!g.announce, locked: !!g.restrict, raw: g,
+    participants: g.participants.map(p => ({
+        id: p.id,
+        lid: isLid(p.id) ? p.id : p.lid,
+        pn: isPn(p.id) ? p.id : p.phoneNumber,
+        admin: !!p.admin || !!p.isAdmin,
+        superadmin: p.admin === 'superadmin' || !!p.isSuperAdmin
+    }))
+});
+/** Baileys mengubah objek pesannya sendiri saat ada edit/hapus, jadi simpan salinan. */
+const snapshot = (msg) => ({ ...msg, key: { ...msg.key } });
+export class BaileysEngine extends Engine {
+    config;
+    name = 'baileys';
+    raw;
+    auth;
+    rounds = 0;
+    stopping = false;
+    /** QR sempat muncul di koneksi ini, artinya yang gagal adalah login, bukan jaringan. */
+    loginOffered = false;
+    constructor(config) {
+        super();
+        this.config = config;
+    }
+    get me() {
+        const user = this.raw?.user;
+        return user?.id ? { id: bareJid(user.id), lid: user.lid ? bareJid(user.lid) : undefined, name: user.name } : undefined;
+    }
+    /** Sudah benar-benar tertaut? `creds.me` juga terisi saat pairing code baru diminta, jadi tidak cukup. */
+    get paired() {
+        return !!this.auth?.state.creds.account;
+    }
+    forgetPendingPairing() {
+        const creds = this.auth.state.creds;
+        if (creds.me && !this.paired) {
+            creds.me = undefined;
+            creds.pairingCode = undefined;
+        }
+    }
+    reconnect = (ctx) => {
+        if (this.stopping)
+            return false;
+        if (this.paired)
+            return defaultReconnectPolicy({ ...ctx, isLoggedIn: true });
+        this.forgetPendingPairing();
+        if (ctx.statusCode === DisconnectReason.forbidden)
+            return false;
+        // Jaringan bermasalah sebelum QR muncul: coba terus, makin jarang.
+        if (!this.loginOffered)
+            return Math.min(30_000, 1000 * 2 ** Math.min(ctx.attempt - 1, 5));
+        // QR / kode kedaluwarsa: mulai putaran baru sampai batasnya.
+        this.loginOffered = false;
+        return ++this.rounds < this.config.maxLoginRounds ? 1500 : false;
+    };
+    async start() {
+        this.stopping = false;
+        this.rounds = 0;
+        this.auth = await openAuth(this.config.dir);
+        this.forgetPendingPairing();
+        const { state } = this.auth;
+        const { logger, getMessage, getGroup, options } = this.config;
+        const sock = makeWASocket({
+            logger,
+            syncFullHistory: false,
+            // Bot tidak butuh riwayat chat lama; tanpa ini koneksi jauh lebih cepat siap.
+            shouldSyncHistoryMessage: () => false,
+            markOnlineOnConnect: false,
+            getMessage: async (key) => getMessage(key)?.message ?? undefined,
+            cachedGroupMetadata: async (jid) => getGroup(jid)?.raw,
+            ...options,
+            auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
+            autoConnect: false,
+            reconnect: this.reconnect
+        });
+        this.raw = sock;
+        this.bind(sock);
+        // Kegagalan dilaporkan lewat event `close`.
+        sock.connect().catch(() => { });
+    }
+    bind(sock) {
+        const { ev } = sock;
+        const guard = (fn) => async (...args) => {
+            try {
+                await fn(...args);
+            }
+            catch (e) {
+                this.emit('error', e);
+            }
+        };
+        let codeAsked = false;
+        ev.on('creds.update', guard(() => this.auth?.save()));
+        ev.on('connection.update', guard(async ({ connection, qr, lastDisconnect }) => {
+            if (qr) {
+                this.loginOffered = true;
+                if (!this.config.usePairingCode)
+                    this.emit('qr', qr);
+                else if (!codeAsked) {
+                    codeAsked = true;
+                    this.emit('pairable');
+                }
+            }
+            if (connection === 'connecting')
+                this.emit('connecting');
+            if (connection === 'open' && this.me) {
+                this.rounds = 0;
+                this.emit('open', this.me);
+            }
+            if (connection === 'close') {
+                codeAsked = false;
+                const code = lastDisconnect?.error?.output?.statusCode;
+                // Status `reconnecting` baru terisi setelah event ini selesai.
+                await new Promise(r => setImmediate(r));
+                const reason = (code !== undefined && DisconnectReason[code]) || lastDisconnect?.error?.message || 'unknown';
+                const loggedOut = code === DisconnectReason.loggedOut && !this.stopping;
+                this.emit('close', { reason, code, willReconnect: sock.getStatus() === 'reconnecting' || sock.getStatus() === 'connecting' });
+                if (loggedOut) {
+                    await this.release(true);
+                    this.emit('logout');
+                }
+            }
+        }));
+        ev.on('messages.upsert', guard(({ messages, type }) => {
+            for (const original of messages) {
+                const msg = snapshot(original);
+                if (type === 'append' && msg.key.fromMe)
+                    this.emit('sent', msg);
+                else if (type === 'notify' && msg.message)
+                    this.emit('message', msg);
+            }
+        }));
+        ev.on('messages.update', guard(updates => {
+            for (const { key, update } of updates) {
+                if (update.messageStubType === 1 && update.message === null)
+                    this.emit('delete', key, update.key ?? key);
+                else if (update.message?.editedMessage?.message)
+                    this.emit('edit', key, update.message.editedMessage.message);
+                for (const vote of update.pollUpdates ?? []) {
+                    this.emit('vote', key, vote.pollUpdateMessageKey, (vote.vote?.selectedOptions ?? []));
+                }
+            }
+        }));
+        ev.on('messages.reaction', guard(list => {
+            for (const { key, reaction } of list)
+                this.emit('reaction', key, reaction.text ?? '', reaction.key);
+        }));
+        ev.on('group-participants.update', guard(({ id, participants, action, author }) => {
+            if (action !== 'modify')
+                this.emit('participants', id, action, participants.map(p => p.id), author);
+        }));
+        ev.on('groups.update', guard(list => {
+            for (const g of list)
+                if (g.id)
+                    this.emit('group', g.id);
+        }));
+        ev.on('call', guard(calls => {
+            for (const c of calls) {
+                if (c.status !== 'offer' || c.offline)
+                    continue;
+                const pn = c.callerPn ?? (isPn(c.from) ? c.from : undefined);
+                this.emit('call', { id: c.id, from: c.from, phone: pn && bareJid(pn).split('@')[0], isVideo: !!c.isVideo, isGroup: !!c.isGroup });
+            }
+        }));
+    }
+    async release(clear = false) {
+        const { raw, auth } = this;
+        this.auth = undefined;
+        await raw?.destroy();
+        if (!auth)
+            return;
+        if (clear)
+            await auth.clear();
+        else {
+            await auth.save().catch(() => { });
+            auth.close();
+        }
+    }
+    async stop() {
+        this.stopping = true;
+        await this.release();
+    }
+    async logout() {
+        this.stopping = true;
+        await this.raw.logout().catch(() => { });
+        await this.release(true);
+        this.emit('logout');
+    }
+    requestPairingCode(phone, custom) {
+        return this.raw.requestPairingCode(phone, custom);
+    }
+    async send(jid, content, options) {
+        const sent = await this.raw.sendMessage(jid, content, options);
+        if (!sent)
+            return undefined;
+        const msg = snapshot(sent);
+        this.emit('sent', msg);
+        return msg;
+    }
+    download(msg) {
+        // Lewat socket supaya memakai server media dari WhatsApp dan otomatis minta kirim ulang bila medianya kedaluwarsa.
+        return this.raw.downloadMediaMessage(msg, 'buffer', {});
+    }
+    async read(keys) {
+        await this.raw.readMessages(keys);
+    }
+    async presence(state, jid) {
+        await this.raw.sendPresenceUpdate(state, jid);
+    }
+    async rejectCall(call) {
+        await this.raw.rejectCall(call.id, call.from);
+    }
+    async exists(phone) {
+        const [hit] = (await this.raw.onWhatsApp(phone)) ?? [];
+        return hit?.exists ? hit.jid : null;
+    }
+    avatar(jid) {
+        return this.raw.profilePictureUrl(jid, 'image').catch(() => undefined);
+    }
+    async setAvatar(jid, image) {
+        await this.raw.updateProfilePicture(jid, image);
+    }
+    async setProfile({ name, about }) {
+        if (name !== undefined)
+            await this.raw.updateProfileName(name);
+        if (about !== undefined)
+            await this.raw.updateProfileStatus(about);
+    }
+    async block(jid, blocked) {
+        await this.raw.updateBlockStatus(jid, blocked ? 'block' : 'unblock');
+    }
+    async groupInfo(jid) {
+        return toGroupInfo(await this.raw.groupMetadata(jid));
+    }
+    async groups() {
+        return Object.values(await this.raw.groupFetchAllParticipating()).map(toGroupInfo);
+    }
+    async groupCreate(name, members) {
+        return toGroupInfo(await this.raw.groupCreate(name, members));
+    }
+    async groupMembers(jid, members, action) {
+        const result = await this.raw.groupParticipantsUpdate(jid, members, action);
+        return result.map((r, i) => ({ jid: r.jid ?? members[i], ok: String(r.status) === '200', status: Number(r.status) }));
+    }
+    async groupUpdate(jid, { name, desc, announce, locked, ephemeral }) {
+        if (name !== undefined)
+            await this.raw.groupUpdateSubject(jid, name);
+        if (desc !== undefined)
+            await this.raw.groupUpdateDescription(jid, desc);
+        if (announce !== undefined)
+            await this.raw.groupSettingUpdate(jid, announce ? 'announcement' : 'not_announcement');
+        if (locked !== undefined)
+            await this.raw.groupSettingUpdate(jid, locked ? 'locked' : 'unlocked');
+        if (ephemeral !== undefined)
+            await this.raw.groupToggleEphemeral(jid, ephemeral);
+    }
+    async groupInviteCode(jid, revoke = false) {
+        return (await (revoke ? this.raw.groupRevokeInvite(jid) : this.raw.groupInviteCode(jid))) ?? '';
+    }
+    async groupJoin(code) {
+        return (await this.raw.groupAcceptInvite(code)) ?? '';
+    }
+    async groupLeave(jid) {
+        await this.raw.groupLeave(jid);
+    }
+}

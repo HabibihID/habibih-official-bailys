@@ -1,0 +1,245 @@
+# habibih-official-bailys
+
+Library bot WhatsApp di atas [Baileys](https://github.com/WhiskeySockets/Baileys) 7.3, dengan tombol, command, dan plugin yang siap pakai. Mesinnya bisa diganti ke [zapo-js](https://zapo.to) tanpa mengubah kode bot.
+
+- **Tombol**: balasan, link, salin, telepon, list, carousel, kartu promo, dengan gambar/video/dokumen di atasnya
+- **Login**: QR atau pairing code (kodenya bisa pilih sendiri)
+- **Command**: prefix, izin owner/admin, cooldown, middleware, folder plugin dengan hot reload
+- **Pesan**: gambar, video, voice note, stiker, album, poll, lokasi, kontak, event, status, edit, hapus, reaksi, terjadwal
+- **Grup**: kick/add/promote, buka/tutup, hidetag, sambutan, anti-link, anti-telepon, anti-hapus
+- **Tahan banting**: sambung ulang otomatis, error di command tidak mematikan bot, sesi di SQLite
+
+> Proyek komunitas, tidak berafiliasi dengan WhatsApp maupun tim Baileys. Memakai library tidak resmi berisiko nomor diblokir. Pakai nomor khusus bot dan jangan dipakai untuk spam.
+
+## Pasang
+
+Butuh Node.js 20.19 ke atas (22.16+ disarankan). `ffmpeg` hanya perlu untuk stiker video dan konversi audio.
+
+```bash
+npm install https://github.com/HabibihID/habibih-official-bailys/archive/refs/heads/main.tar.gz
+```
+
+Setelah paketnya terbit di npm, cukup `npm install habibih-official-bailys`.
+
+## Mulai
+
+```js
+import { Client } from 'habibih-official-bailys'
+
+const client = new Client({
+  owner: '6281234567890',
+  phone: '6289876543210' // hapus baris ini untuk login pakai QR
+})
+
+client.command('ping', m => m.reply('Pong!'))
+
+client.command('menu', m => m.reply({
+  text: 'Pilih menu',
+  buttons: [{ text: 'Ping', id: '.ping' }, { text: 'Tentang', id: '.about' }]
+}))
+
+client.on('ready', me => console.log('Aktif:', me.id))
+await client.start()
+```
+
+CommonJS juga bisa: `const { Client } = require('habibih-official-bailys')`.
+
+## Bot siap jalan
+
+```bash
+git clone https://github.com/HabibihID/habibih-official-bailys.git
+cd habibih-official-bailys/examples/bot
+npm install
+npm start
+```
+
+Isi dulu `config.js`: nomor owner, dan `phone` kalau mau login pakai pairing code. Lalu kirim `.menu` ke nomor bot.
+
+## Tombol
+
+Tombol yang `id`-nya berupa command (`.ping`) langsung menjalankan command itu saat diklik.
+
+```js
+// Balasan cepat (maks. 10)
+m.reply({ text: 'Lanjut?', footer: 'kaki', buttons: ['Ya', 'Tidak'] })
+
+// Link, salin, telepon, dengan gambar
+m.reply({
+  image: './promo.jpg', title: 'Promo', text: 'Diskon 20%',
+  buttons: [
+    { text: 'Buka web', url: 'https://contoh.id' },
+    { text: 'Salin kode', copy: 'HEMAT20' },
+    { text: 'Telepon', call: '+6281234567890' }
+  ]
+})
+
+// List
+m.reply({
+  text: 'Daftar menu', buttonText: 'Buka',
+  sections: [{ title: 'Umum', rows: [{ title: 'Ping', id: '.ping', description: 'Cek bot' }] }]
+})
+
+// Carousel (tiap kartu wajib punya image atau video)
+m.reply({
+  text: 'Katalog',
+  cards: [
+    { image: './a.jpg', body: 'Produk A', buttons: [{ text: 'Beli', id: 'beli-a' }] },
+    { image: './b.jpg', body: 'Produk B', buttons: [{ text: 'Beli', id: 'beli-b' }] }
+  ]
+})
+```
+
+Membaca klik: `m.text` berisi `id`, `m.label` berisi teks tombolnya, `m.response` data lengkapnya.
+
+**Yang perlu diketahui**
+
+- Jangan campur tombol balasan dengan tombol link/salin/telepon dalam satu pesan. WhatsApp Web menolak menampilkannya.
+- Tombol aksi (link/salin/telepon) maksimal 3 supaya tampil di semua perangkat.
+- Tampilan tombol ditentukan WhatsApp dan bisa berubah sewaktu-waktu. Sediakan juga jalan lewat teks untuk fitur penting.
+
+## Sudah punya bot Baileys?
+
+Ganti import-nya saja. Semua export dan fungsi Baileys tetap ada, dan format tombol lama (`buttons`, `templateButtons`, `interactiveButtons`, `interactiveMessage`, `sections`) otomatis diubah ke bentuk yang sekarang tampil.
+
+```diff
+- import makeWASocket, { useMultiFileAuthState } from 'baileys'
++ import makeWASocket, { useMultiFileAuthState } from 'habibih-official-bailys'
+```
+
+## Kirim pesan
+
+`client.send(tujuan, konten, opsi)` menerima nomor biasa atau JID. `m.reply()` mengutip, `m.send()` tidak. Media boleh berupa path, URL, Buffer, atau stream.
+
+```js
+await client.send('6281234567890', 'Halo')
+await client.send(jid, { image: 'https://contoh.id/a.jpg', caption: 'Foto' })
+await client.send(jid, { audio: './lagu.mp3', ptt: true })            // voice note
+await client.send(jid, { video: './v.mp4', viewOnce: true })
+await client.send(jid, { document: './a.pdf', fileName: 'a.pdf', mimetype: 'application/pdf' })
+await client.send(jid, { poll: { name: 'Makan?', options: ['Nasi', 'Mie'], multiple: false } })
+await client.send(jid, { location: { latitude: -6.2, longitude: 106.8 } })
+await client.send(jid, { contact: { name: 'Budi', phone: '6281234567890' } })
+await client.send(jid, { text: 'Hai @6281234567890', mentions: true })
+await client.send(jid, 'Nanti', { scheduledTimestamp: new Date(Date.now() + 3_600_000) })
+await client.sendAlbum(jid, [{ image: './1.jpg' }, { image: './2.jpg' }], { caption: 'Album' })
+await client.sendSticker(jid, './foto.jpg', { pack: 'Pack', author: 'Aku' })
+await client.sendStatus('Status baru', ['6281234567890'])
+
+const sent = await m.reply('Memproses…')
+await sent.edit('Selesai')
+await sent.react('✅')
+await sent.delete()
+```
+
+Konten asli Baileys juga diterima.
+
+## Command
+
+```js
+client.command(['stiker', 's'], { description: 'Buat stiker', cooldown: 5, loading: '⏳' }, async (m, client) => {
+  await client.sendSticker(m.chat, await m.download(), { pack: 'Bot' })
+})
+```
+
+| Opsi | Arti |
+|---|---|
+| `owner`, `admin`, `botAdmin` | Siapa yang boleh / syarat bot jadi admin |
+| `group`, `private` | Tempat command boleh dipakai |
+| `minArgs`, `usage` | Argumen minimal dan contoh yang dikirim bila kurang |
+| `cooldown` | Jeda per orang (detik) |
+| `loading` | Emoji reaksi selama command berjalan |
+| `description`, `category`, `hidden` | Untuk menu |
+
+**File plugin**, satu file satu command atau array:
+
+```js
+// plugins/halo.js
+export default { name: 'halo', description: 'Sapa', run: m => m.reply(`Halo ${m.name}`) }
+```
+```js
+await client.loadCommands('./plugins', { watch: true }) // dimuat ulang saat disimpan
+```
+
+**Tanya jawab**
+
+```js
+const jawab = await m.ask({ text: 'Yakin?', buttons: ['Ya', 'Tidak'] }, { timeout: 30_000 })
+if (jawab?.text === 'Ya') { /* … */ }
+```
+
+**Middleware**, berjalan untuk tiap pesan: `client.use(async (m, next) => { if (!banned.has(m.sender)) await next() })`
+
+### Isi `m`
+
+`text` `type` `args` `query` `command` `prefix` `chat` `sender` `phone` `name` `isGroup` `isMedia` `mimetype` `mentions` `targets` `quoted` `label` `response` `fromMe` `timestamp` `raw`
+
+`reply()` `send()` `react()` `edit()` `delete()` `forward()` `pin()` `download()` `ask()` `read()` `typing()` `recording()`
+
+`m.phone` bisa `null`: WhatsApp kadang hanya memberi LID (nomor disembunyikan). Pakai `m.sender` sebagai kunci database, mention, dan kick.
+
+## Grup
+
+```js
+const g = client.group(m.chat)
+await g.kick(m.targets)   // add, promote, demote sama caranya
+await g.close()           // open, lock, unlock
+await g.setName('Baru')   // setDescription, setAvatar, setDisappearing
+await g.link()            // revokeLink, leave, info
+await g.hideTag('Kumpul!')
+```
+
+## Plugin bawaan
+
+```js
+import { antiLink, welcome, antiCall, antiDelete } from 'habibih-official-bailys/plugins'
+
+client.plugin(
+  antiLink({ kick: false, allow: ['youtube.com'], enabled: grup => aktif.has(grup) }),
+  welcome({ join: (who, g) => ({ text: `Selamat datang di ${g.name}`, mentions: [who] }) }),
+  antiCall({ block: false }),
+  antiDelete()
+)
+```
+
+## Event
+
+| Event | Isi |
+|---|---|
+| `qr`, `code` | QR mentah / pairing code. `qrToDataURL(qr)` untuk ditampilkan di web |
+| `ready`, `close`, `logout` | Status koneksi |
+| `message` | Pesan baru |
+| `reaction`, `edit`, `delete`, `vote` | Reaksi, edit, hapus, suara poll |
+| `members` | Anggota masuk/keluar/naik/turun |
+| `call` | Telepon masuk, tolak dengan `call.reject()` |
+| `error` | Error dari command, plugin, atau koneksi |
+
+## Opsi `Client`
+
+`session` `sessionsDir` `engine` `phone` `pairingCode` `printLogin` `maxLoginRounds` `owner` `prefix` `self` `maxAge` `autoRead` `replies` `logger` `engineOptions`
+
+Banyak nomor sekaligus: buat beberapa `Client` dengan `session` berbeda. Pakai nomor sendiri sebagai bot: `self: true`.
+
+## Mesin zapo
+
+```bash
+npm install zapo-js @zapo-js/store-sqlite better-sqlite3
+```
+```js
+new Client({ engine: 'zapo' })
+```
+
+Sesi Baileys dan zapo terpisah, jadi perlu login ulang saat berganti. Di zapo, sambung ulang akibat jaringan putus terjadi di dalam mesin tanpa event `close`. Objek asli mesin ada di `client.engine.raw`.
+
+## Masalah umum
+
+- **`Koneksi putus (loggedOut)`**: perangkat dikeluarkan dari HP. Jalankan ulang lalu login lagi.
+- **`ExperimentalWarning: SQLite`**: hanya pemberitahuan dari Node 22, aman diabaikan.
+- **`connectionReplaced`**: sesi yang sama dijalankan di dua tempat.
+- **`ffmpeg belum terpasang`**: `pkg install ffmpeg` (Termux) atau `apt install ffmpeg`.
+- **Bot berhenti saat terminal ditutup**: `npm i -g pm2 && pm2 start index.js --name bot`.
+
+## Pengembangan
+
+`npm install && npm test`. Folder `dist` ikut disimpan di repo supaya bisa dipasang langsung dari GitHub; jalankan `npm run build` sebelum commit. Tes berjalan ke server WhatsApp tiruan (`@zapo-js/fake-server`), tanpa nomor asli.
+
+MIT

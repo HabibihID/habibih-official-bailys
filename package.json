@@ -1,0 +1,83 @@
+{
+  "name": "habibih-official-bailys",
+  "version": "1.0.0",
+  "description": "Library bot WhatsApp: Baileys terbaru + tombol, list, carousel, command, plugin, QR & pairing code. Bisa ganti mesin ke zapo-js.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./plugins": {
+      "types": "./dist/plugins/index.d.ts",
+      "default": "./dist/plugins/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.js",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "whatsapp",
+    "whatsapp-bot",
+    "baileys",
+    "zapo",
+    "bot",
+    "button",
+    "pairing-code"
+  ],
+  "license": "MIT",
+  "author": "HabibihID",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HabibihID/habibih-official-bailys.git"
+  },
+  "homepage": "https://github.com/HabibihID/habibih-official-bailys#readme",
+  "bugs": "https://github.com/HabibihID/habibih-official-bailys/issues",
+  "dependencies": {
+    "baileys": "^7.3.0",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.35.6"
+  },
+  "peerDependencies": {
+    "@zapo-js/store-sqlite": "^1.0.0",
+    "better-sqlite3": ">=11.0.0",
+    "zapo-js": "^1.14.0"
+  },
+  "peerDependenciesMeta": {
+    "@zapo-js/store-sqlite": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "zapo-js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/qrcode": "^1.5.6",
+    "@zapo-js/fake-server": "^1.5.0",
+    "@zapo-js/store-sqlite": "^1.5.0",
+    "better-sqlite3": "^12.11.1",
+    "typescript": "^7.1.2",
+    "zapo-js": "^1.14.0"
+  }
+}

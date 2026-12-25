@@ -1,0 +1,13 @@
+// Semua export Baileys tetap tersedia; export di bawah ini menambah atau menggantinya.
+export * from 'baileys'
+export { makeWASocket, makeWASocket as default, type HabibihSocket } from './socket.js'
+export { Client, qrToBuffer, qrToDataURL, type ClientEvents, type ClientOptions } from './client.js'
+export { Message, type SendOptions } from './message.js'
+export { type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js'
+export { normalizeContent, toButton, type ButtonInput, type CardInput, type FriendlyContent, type ListRowInput, type ListSectionInput, type MediaInput } from './content.js'
+export { type AlbumItem } from './album.js'
+export { type CallInfo, type CloseInfo, type Engine, type GroupInfo, type Me, type Participant } from './engine/types.js'
+export { addStickerMetadata, stickerToImage, toMp3, toSticker, toVoiceNote, type StickerOptions } from './sticker.js'
+export { JsonDB } from './db.js'
+export { bareJid, ffmpeg, loadMedia, normalizePhone, sleep, sniffMime, tag, toJid } from './util.js'
+export { crashGuard } from './guard.js'
