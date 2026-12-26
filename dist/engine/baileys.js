@@ -1,7 +1,8 @@
-import { DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore } from 'baileys';
+import { DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore, WAMessageStatus } from 'baileys';
 import { makeWASocket } from '../socket.js';
-import { bareJid, collect, isLid, isPn, phoneOf } from '../util.js';
+import { bareJid, collect, fetchThumbnail, isLid, isPn, phoneOf } from '../util.js';
 import { openAuth } from './auth.js';
+import { fromUnix, toNewChatQuota, toRestriction } from './limits.js';
 import { Engine } from './types.js';
 const toGroupInfo = (g) => ({
     id: g.id, name: g.subject, desc: g.desc, owner: g.ownerPn ?? g.owner, announce: !!g.announce, locked: !!g.restrict, raw: g,
@@ -25,6 +26,16 @@ const toChannelInfo = (c) => {
         role: c.viewer_metadata?.role, verified: (t?.verification ?? c.verification) === 'VERIFIED', raw: c
     };
 };
+const restrictionOf = ({ isActive, timeEnforcementEnds, enforcementType }) => toRestriction({ active: !!isActive, until: timeEnforcementEnds, type: enforcementType });
+/** Satu catatan bisa memuat beberapa status, karena Baileys menggabungkan laporan yang datang berdekatan. */
+const toReceipts = ({ key, receipt }) => {
+    const times = { delivered: receipt.receiptTimestamp, read: receipt.readTimestamp, played: receipt.playedTimestamp };
+    const by = receipt.userJid ?? bareJid(key.remoteJid);
+    return Object.entries(times).flatMap(([status, time]) => {
+        const at = fromUnix(Number(time));
+        return at ? [{ key: { ...key, remoteJid: bareJid(key.remoteJid) }, by, status: status, at }] : [];
+    });
+};
 /** Baileys mengubah objek pesannya sendiri saat ada edit/hapus, jadi simpan salinan. */
 const snapshot = (msg) => ({ ...msg, key: { ...msg.key } });
 export class BaileysEngine extends Engine {
@@ -43,6 +54,9 @@ export class BaileysEngine extends Engine {
     get me() {
         const user = this.raw?.user;
         return user?.id ? { id: bareJid(user.id), lid: user.lid ? bareJid(user.lid) : undefined, name: user.name } : undefined;
+    }
+    isMe(jid) {
+        return bareJid(jid) === this.me?.id || bareJid(jid) === this.me?.lid;
     }
     get connected() {
         return this.raw?.getStatus() === 'open' && !!this.me;
@@ -111,7 +125,9 @@ export class BaileysEngine extends Engine {
         };
         let codeAsked = false;
         ev.on('creds.update', guard(() => this.auth?.save()));
-        ev.on('connection.update', guard(async ({ connection, qr, lastDisconnect }) => {
+        ev.on('connection.update', guard(async ({ connection, qr, lastDisconnect, reachoutTimeLock }) => {
+            if (reachoutTimeLock)
+                this.emit('restriction', restrictionOf(reachoutTimeLock));
             if (qr) {
                 this.loginOffered = true;
                 if (!this.config.usePairingCode)
@@ -145,7 +161,7 @@ export class BaileysEngine extends Engine {
             for (const original of messages) {
                 const msg = snapshot(original);
                 if (type === 'append' && msg.key.fromMe)
-                    this.emit('sent', msg);
+                    this.recordSent(msg);
                 else if (type === 'notify' && msg.message)
                     this.emit('message', msg);
             }
@@ -156,10 +172,15 @@ export class BaileysEngine extends Engine {
                     this.emit('delete', key, update.key ?? key);
                 else if (update.message?.editedMessage?.message)
                     this.emit('edit', key, update.message.editedMessage.message);
+                this.reportRejection(key, update);
                 for (const vote of update.pollUpdates ?? []) {
                     this.emit('vote', key, vote.pollUpdateMessageKey, (vote.vote?.selectedOptions ?? []));
                 }
             }
+        }));
+        ev.on('message-receipt.update', guard(updates => {
+            for (const update of updates)
+                this.reportReceipt(update);
         }));
         ev.on('messages.reaction', guard(list => {
             for (const { key, reaction } of list)
@@ -186,6 +207,25 @@ export class BaileysEngine extends Engine {
                 this.emit('call', { id: c.id, from: c.from, phone: phoneOf(c.callerPn, c.from), isVideo: !!c.isVideo, isGroup: !!c.isGroup });
             }
         }));
+    }
+    /** Laporan yang datang tepat setelah pengiriman tidak punya event sendiri; Baileys menempelkannya di pesan ini. */
+    recordSent(msg) {
+        this.emit('sent', msg);
+        this.reportRejection(msg.key, msg);
+        for (const receipt of msg.userReceipt ?? [])
+            this.reportReceipt({ key: msg.key, receipt });
+    }
+    reportRejection(key, { status, messageStubParameters }) {
+        if (status !== WAMessageStatus.ERROR || !key.fromMe)
+            return;
+        this.emit('receipt', { key, by: bareJid(key.remoteJid), status: 'failed', code: messageStubParameters?.[0] ?? undefined });
+    }
+    reportReceipt(update) {
+        // Perangkat lain milik nomor ini juga melapor; itu bukan lawan chat.
+        if (!update.key.fromMe || this.isMe(update.receipt.userJid))
+            return;
+        for (const receipt of toReceipts(update))
+            this.emit('receipt', receipt);
     }
     async disconnect() {
         const { raw, auth } = this;
@@ -235,6 +275,16 @@ export class BaileysEngine extends Engine {
     }
     async rejectCall(call) {
         await this.raw.rejectCall(call.id, call.from);
+    }
+    async limits() {
+        const [timelock, quota] = await Promise.all([
+            this.raw.fetchAccountReachoutTimelock(),
+            this.raw.fetchNewChatMessageCap().catch(error => void this.config.logger.warn({ error }, 'kuota chat baru tidak tersedia'))
+        ]);
+        return {
+            ...restrictionOf(timelock),
+            newChats: toNewChatQuota({ total: quota?.total_quota, used: quota?.used_quota, status: quota?.capping_status, resetAt: fromUnix(quota?.cycle_end_timestamp) })
+        };
     }
     async exists(phone) {
         const [hit] = (await this.raw.onWhatsApp(phone)) ?? [];
@@ -290,6 +340,11 @@ export class BaileysEngine extends Engine {
     }
     async groupRevokeInvite(jid) {
         return (await this.raw.groupRevokeInvite(jid)) ?? '';
+    }
+    async groupInvite(code) {
+        const { id, subject } = await this.raw.groupGetInviteInfo(code);
+        const photoUrl = await this.raw.profilePictureUrl(id, 'preview').catch(() => undefined);
+        return { id, name: subject, photo: await fetchThumbnail(photoUrl, this.config.agent) };
     }
     async groupJoin(code) {
         return (await this.raw.groupAcceptInvite(code)) ?? '';

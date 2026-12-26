@@ -3,7 +3,7 @@ import { type AlbumItem } from './album.js';
 import { type PendingAnswer } from './answers.js';
 import { CommandRouter, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js';
 import { type FriendlyContent, type MediaInput } from './content.js';
-import type { CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult } from './engine/types.js';
+import type { AccountLimits, CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult, Receipt, Restriction } from './engine/types.js';
 import { Message, type SendOptions } from './message.js';
 import { type StickerOptions } from './sticker.js';
 import { SafeEmitter, type ILogger } from './util.js';
@@ -95,6 +95,17 @@ export type ClientEvents = {
     call: [call: CallInfo & {
         reject(): Promise<void>;
     }];
+    /**
+     * Pesan bot sampai (`delivered`), dibaca (`read`), diputar (`played`), atau ditolak WhatsApp (`failed`).
+     * Di grup datang sekali untuk tiap anggota.
+     */
+    receipt: [event: Omit<Receipt, 'at'> & {
+        chat: string;
+        at: Date;
+        message?: Message;
+    }];
+    /** WhatsApp mulai atau berhenti membatasi nomor ini untuk memulai chat baru. */
+    restriction: [state: Restriction];
     /** Ada yang minta masuk grup. Bot harus admin. */
     joinRequest: [request: JoinRequest & {
         group: string;
@@ -118,6 +129,9 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     readonly commands: CommandRouter;
     private readonly options;
     private readonly owners;
+    private readonly invites;
+    private readonly reportedReceipts;
+    private restriction;
     private readonly seen;
     private readonly watchers;
     private readonly outbox;
@@ -141,6 +155,8 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     logout(): Promise<void>;
     private bindConnection;
     private bindActivity;
+    private reportReceipt;
+    private updateRestriction;
     private lookup;
     private receive;
     /** Pesan yang menumpuk selama bot mati jangan dijawab semuanya sekaligus. */
@@ -177,6 +193,8 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     sendGroupStatus(group: string, content: FriendlyContent, options?: SendOptions): Promise<Message>;
     /** Cek nomor terdaftar di WhatsApp. Hasil JID atau `null`. */
     exists(phone: string): Promise<string | null>;
+    /** Cek apakah WhatsApp sedang membatasi nomor ini, dan sisa kuota memulai chat baru bila ada. */
+    limits(): Promise<AccountLimits>;
     /** URL foto profil, atau `undefined` bila disembunyikan. */
     avatar(jid: string): Promise<string | undefined>;
     setAvatar(image: MediaInput, group?: string): Promise<void>;

@@ -61,10 +61,13 @@ export declare class Message {
     react(emoji: string): Promise<void>;
     /** Hapus untuk semua orang. Pesan orang lain butuh bot jadi admin grup. */
     delete(): Promise<void>;
-    /** Edit pesan milik bot sendiri. */
+    /** Edit pesan milik bot sendiri. Untuk gambar, video, dan dokumen yang diganti adalah caption-nya. */
     edit(text: string): Promise<void>;
+    /** Media yang sama dengan caption baru, supaya filenya tidak perlu diunggah ulang. */
+    private withCaption;
     forward(jid: string): Promise<Message>;
     pin(seconds?: 86400 | 604800 | 2592000): Promise<void>;
+    unpin(): Promise<void>;
     /** Unduh media pesan ini, atau media dari pesan yang dibalas. Ditolak bila melebihi `maxMediaMB`. */
     download({ maxMB }?: {
         maxMB?: number;

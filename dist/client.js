@@ -8,6 +8,7 @@ import { CommandRouter, defaultReplies } from './commands.js';
 import { normalizeContent, warnButtons } from './content.js';
 import { BaileysEngine } from './engine/baileys.js';
 import { GroupDirectory, groupActions } from './groups.js';
+import { InvitePreviews } from './invites.js';
 import { Message } from './message.js';
 import { Outbox } from './outbox.js';
 import { pickedOptions, PollStore } from './polls.js';
@@ -27,6 +28,9 @@ export class Client extends SafeEmitter {
     commands;
     options;
     owners;
+    invites = new InvitePreviews(() => this.engine);
+    reportedReceipts = new LimitedMap(10_000);
+    restriction = { restricted: false };
     seen = new LimitedMap(3000);
     watchers = [];
     outbox;
@@ -162,11 +166,29 @@ export class Client extends SafeEmitter {
             this.emit('members', { group, action, members, author });
         });
         engine.on('group', group => this.directory.forget(group));
+        engine.on('receipt', receipt => this.reportReceipt(receipt));
+        engine.on('restriction', state => this.updateRestriction(state));
         engine.on('joinRequest', (group, request) => {
             const g = this.group(group);
             this.emit('joinRequest', { ...request, group, approve: () => g.approve(request), reject: () => g.reject(request) });
         });
         engine.on('call', call => void this.emit('call', { ...call, reject: () => engine.rejectCall(call) }));
+    }
+    reportReceipt(receipt) {
+        if (!this.listenerCount('receipt'))
+            return;
+        // Tiap perangkat milik orang yang sama mengirim laporannya sendiri; cukup diteruskan sekali.
+        const report = `${receipt.key.id}|${receipt.by}|${receipt.status}`;
+        if (this.reportedReceipts.has(report))
+            return;
+        this.reportedReceipts.set(report, true);
+        this.emit('receipt', { ...receipt, chat: receipt.key.remoteJid ?? '', at: receipt.at ?? new Date(), message: this.lookup(receipt.key) });
+    }
+    updateRestriction({ restricted, until, reason }) {
+        const before = this.restriction;
+        this.restriction = { restricted, until, reason };
+        if (before.restricted !== restricted || before.until?.getTime() !== until?.getTime())
+            this.emit('restriction', this.restriction);
     }
     lookup(key) {
         const msg = this.seen.get(key.id ?? '') ?? this.polls?.find(key.id ?? '');
@@ -248,7 +270,7 @@ export class Client extends SafeEmitter {
     /** Kirim apa pun. `jid` boleh nomor biasa (`628…`) atau JID. */
     async send(jid, content, options = {}) {
         const to = toJid(jid);
-        const ready = await this.withPlayableAudio(warnButtons(normalizeContent(content)));
+        const ready = await this.withPlayableAudio(await this.invites.addTo(warnButtons(normalizeContent(content))));
         const sent = await this.deliver(to, ready, withRawQuote(options));
         return new Message(this, sent ?? { key: { remoteJid: to, id: randomUUID(), fromMe: true } });
     }
@@ -287,6 +309,12 @@ export class Client extends SafeEmitter {
     /** Cek nomor terdaftar di WhatsApp. Hasil JID atau `null`. */
     exists(phone) {
         return this.engine.exists(normalizePhone(phone));
+    }
+    /** Cek apakah WhatsApp sedang membatasi nomor ini, dan sisa kuota memulai chat baru bila ada. */
+    async limits() {
+        const limits = await this.engine.limits();
+        this.updateRestriction(limits);
+        return limits;
     }
     /** URL foto profil, atau `undefined` bila disembunyikan. */
     avatar(jid) {

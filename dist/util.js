@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createReadStream } from 'node:fs';
@@ -107,6 +109,19 @@ export const collect = async (stream, maxBytes = Infinity) => {
         chunks.push(Buffer.from(chunk));
     }
     return Buffer.concat(chunks);
+};
+const THUMBNAIL_MAX_BYTES = 256 * 1024;
+/** Unduh gambar kecil, lewat proxy bila ada. Hasil `undefined` bila gagal: pratinjau tanpa foto masih berguna. */
+export const fetchThumbnail = async (url, agent) => {
+    if (!url)
+        return undefined;
+    const { get } = url.startsWith('https:') ? https : http;
+    const response = await new Promise((resolve, reject) => {
+        get(url, { agent, signal: AbortSignal.timeout(3000) }, resolve).on('error', reject);
+    }).catch(() => undefined);
+    if (response?.statusCode !== 200)
+        return void response?.resume();
+    return collect(response, THUMBNAIL_MAX_BYTES).catch(() => undefined);
 };
 /** Baca media dari sumber apa pun menjadi Buffer, paling besar `maxBytes`. */
 export const loadMedia = async (input, maxBytes = Infinity) => {

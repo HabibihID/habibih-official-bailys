@@ -119,6 +119,12 @@ const logConnection = (client, log) => {
             log.line('red', '■', 'BERHENTI', `Koneksi berhenti: ${closeReason(reason)}`);
     };
     client.on('close', ({ reason, willReconnect }) => (willReconnect ? logDrop(reason) : logStop(reason)));
+    client.on('restriction', ({ restricted, until }) => {
+        if (!restricted)
+            return log.line('green', '●', 'NORMAL', 'Pembatasan memulai chat baru sudah dicabut');
+        const duration = until ? ` selama ${formatDuration(until.getTime() - Date.now())}` : '';
+        log.line('red', '▲', 'DIBATASI', `WhatsApp melarang nomor ini memulai chat baru${duration}`);
+    });
     client.on('logout', () => log.line('red', '✖', 'LOGOUT', 'Sesi sudah dihapus. Jalankan ulang bot untuk login lagi'));
 };
 const logErrors = (client, log) => {

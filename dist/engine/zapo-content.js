@@ -40,7 +40,8 @@ export class ZapoContent {
         if (c.edit)
             options.editKey = c.edit;
         if (c.forward) {
-            options.forward = true;
+            // Edit caption mengirim ulang isi pesan yang sama; itu bukan pesan terusan.
+            options.forward = !c.edit;
             return c.forward.message;
         }
         if (c.react)
@@ -57,7 +58,7 @@ export class ZapoContent {
         if (kind)
             return this.convertMedia(kind, c);
         if (c.text !== undefined)
-            return { type: 'text', text: c.text };
+            return this.convertText(c.text, c.linkPreview);
         if (c.poll)
             return { type: 'poll', name: c.poll.name, options: c.poll.values, selectableCount: c.poll.selectableCount ?? 0 };
         if (c.event)
@@ -71,6 +72,12 @@ export class ZapoContent {
         if (c.list)
             return { listMessage: buildListMessage(c.list) };
         return this.buildWithoutMedia(c, `konten { ${Object.keys(c).join(', ')} }`);
+    }
+    /** `linkPreview: null` berarti tanpa pratinjau; bila tidak diisi, zapo membaca halaman link-nya sendiri. */
+    async convertText(text, linkPreview) {
+        if (linkPreview)
+            return this.buildWithoutMedia({ text, linkPreview }, 'pratinjau link');
+        return { type: 'text', text, ...(linkPreview === null ? { linkPreview: false } : {}) };
     }
     /** Postingan status grup. Bungkusnya dibuat sendiri karena zapo belum punya tipe khusus. */
     async convertGroupStatus(c, { backgroundColor, font }) {

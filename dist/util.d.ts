@@ -1,3 +1,4 @@
+import { type Agent } from 'node:http';
 import type { UserFacingSocketConfig } from 'baileys';
 import type { MediaInput } from './content.js';
 /** Logger bergaya pino, sama dengan yang dipakai Baileys. */
@@ -43,6 +44,8 @@ export declare class MediaTooLargeError extends Error {
 export declare const MB: number;
 /** Kumpulkan stream menjadi Buffer; berhenti begitu melewati batas, jadi memori tidak sempat penuh. */
 export declare const collect: (stream: AsyncIterable<any>, maxBytes?: number) => Promise<Buffer>;
+/** Unduh gambar kecil, lewat proxy bila ada. Hasil `undefined` bila gagal: pratinjau tanpa foto masih berguna. */
+export declare const fetchThumbnail: (url: string | null | undefined, agent?: Agent) => Promise<Buffer | undefined>;
 /** Baca media dari sumber apa pun menjadi Buffer, paling besar `maxBytes`. */
 export declare const loadMedia: (input: MediaInput, maxBytes?: number) => Promise<Buffer>;
 /** Tebak mimetype dari byte awal file. */

@@ -1,6 +1,6 @@
 import {
 	buildInteractiveContent, buildListMessage, generateWAMessageContent, replyButtonsToInteractive, wrapGroupStatusMessage,
-	type InteractiveMediaPreparer, type InteractiveMessageOptions, type MiscMessageGenerationOptions, type WAMessageContent
+	type InteractiveMediaPreparer, type InteractiveMessageOptions, type MiscMessageGenerationOptions, type WAMessageContent, type WAUrlInfo
 } from 'baileys'
 import type { WaClient, WaSendMessageContent, WaSendMessageOptions } from 'zapo-js'
 import type { MediaInput } from '../content.js'
@@ -48,7 +48,8 @@ export class ZapoContent {
 	async convert(jid: string, c: BaileysContent, options: ZapoSendOptions): Promise<WaSendMessageContent> {
 		if (c.edit) options.editKey = c.edit
 		if (c.forward) {
-			options.forward = true
+			// Edit caption mengirim ulang isi pesan yang sama; itu bukan pesan terusan.
+			options.forward = !c.edit
 			return c.forward.message
 		}
 		if (c.react) return { type: 'reaction', emoji: c.react.text ?? '', target: c.react.key }
@@ -58,7 +59,7 @@ export class ZapoContent {
 		if (c.unkeep) return { type: 'unkeep', target: c.unkeep }
 		const kind = MEDIA_KINDS.find(k => c[k])
 		if (kind) return this.convertMedia(kind, c)
-		if (c.text !== undefined) return { type: 'text', text: c.text }
+		if (c.text !== undefined) return this.convertText(c.text, c.linkPreview)
 		if (c.poll) return { type: 'poll', name: c.poll.name, options: c.poll.values, selectableCount: c.poll.selectableCount ?? 0 }
 		if (c.event) return convertEvent(c.event) as WaSendMessageContent
 		if (c.stickerPack) return this.convertStickerPack(c.stickerPack)
@@ -66,6 +67,12 @@ export class ZapoContent {
 		if (c.replyButtons) return this.convertInteractive(jid, replyButtonsToInteractive(c.replyButtons))
 		if (c.list) return { listMessage: buildListMessage(c.list) } as WaSendMessageContent
 		return this.buildWithoutMedia(c, `konten { ${Object.keys(c).join(', ')} }`)
+	}
+
+	/** `linkPreview: null` berarti tanpa pratinjau; bila tidak diisi, zapo membaca halaman link-nya sendiri. */
+	private async convertText(text: string, linkPreview: WAUrlInfo | null | undefined): Promise<WaSendMessageContent> {
+		if (linkPreview) return this.buildWithoutMedia({ text, linkPreview }, 'pratinjau link')
+		return { type: 'text', text, ...(linkPreview === null ? { linkPreview: false } : {}) }
 	}
 
 	/** Postingan status grup. Bungkusnya dibuat sendiri karena zapo belum punya tipe khusus. */

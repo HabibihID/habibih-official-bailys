@@ -1,8 +1,10 @@
 import { getContentType, getInteractiveResponse, isGroupStatusMessage, normalizeMessageContent } from 'baileys';
 import { bareJid, isGroup, isPn, jidUser, MB, MediaTooLargeError, normalizePhone } from './util.js';
+const [PIN, UNPIN] = [1, 2];
 const MEDIA_TYPES = {
     imageMessage: 'image', videoMessage: 'video', ptvMessage: 'video', audioMessage: 'audio', documentMessage: 'document', stickerMessage: 'sticker'
 };
+const CAPTION_TYPES = ['imageMessage', 'videoMessage', 'documentMessage'];
 const TEXT_TYPES = new Set(['conversation', 'extendedTextMessage']);
 /** Satu pesan WhatsApp, masuk maupun keluar. Field asli selalu ada di `raw`. */
 export class Message {
@@ -126,15 +128,26 @@ export class Message {
     async delete() {
         await this.client.deliver(this.chat, { delete: this.key }, this.statusOptions);
     }
-    /** Edit pesan milik bot sendiri. */
+    /** Edit pesan milik bot sendiri. Untuk gambar, video, dan dokumen yang diganti adalah caption-nya. */
     async edit(text) {
-        await this.client.deliver(this.chat, { text, edit: this.key });
+        const content = this.isMedia ? { forward: this.withCaption(text) } : { text };
+        await this.client.deliver(this.chat, { ...content, edit: this.key });
+    }
+    /** Media yang sama dengan caption baru, supaya filenya tidak perlu diunggah ulang. */
+    withCaption(caption) {
+        const kind = CAPTION_TYPES.find(k => this.content?.[k]);
+        if (!kind)
+            throw new TypeError(`[habibih] pesan ${this.type} tidak punya caption untuk diedit`);
+        return { key: this.key, message: { [kind]: { ...this.content[kind], caption } } };
     }
     forward(jid) {
         return this.client.send(jid, { forward: this.raw });
     }
     async pin(seconds = 86400) {
-        await this.client.deliver(this.chat, { pin: this.key, type: 1, time: seconds });
+        await this.client.deliver(this.chat, { pin: this.key, type: PIN, time: seconds });
+    }
+    async unpin() {
+        await this.client.deliver(this.chat, { pin: this.key, type: UNPIN });
     }
     /** Unduh media pesan ini, atau media dari pesan yang dibalas. Ditolak bila melebihi `maxMediaMB`. */
     async download({ maxMB } = {}) {

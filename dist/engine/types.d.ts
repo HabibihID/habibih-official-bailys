@@ -24,6 +24,12 @@ export type GroupInfo = {
     /** Metadata asli dari mesin yang dipakai. */
     raw: unknown;
 };
+export type GroupInvite = {
+    id: string;
+    name: string;
+    /** Foto kecil grup (JPEG). Kosong bila grup tidak punya foto atau WhatsApp tidak mengizinkan bot melihatnya. */
+    photo?: Buffer;
+};
 export type ParticipantAction = 'add' | 'remove' | 'promote' | 'demote';
 export type ParticipantResult = {
     jid: string;
@@ -64,6 +70,33 @@ export type CallInfo = {
     isVideo: boolean;
     isGroup: boolean;
 };
+export type ReceiptStatus = 'delivered' | 'read' | 'played' | 'failed';
+export type Receipt = {
+    /** Pesan bot yang statusnya berubah. */
+    key: WAMessageKey;
+    /** Siapa yang menerima atau membaca. */
+    by: string;
+    status: ReceiptStatus;
+    at?: Date;
+    /** Kode penolakan dari WhatsApp, hanya untuk `failed`. */
+    code?: string;
+};
+export type Restriction = {
+    /** Nomor sedang dilarang memulai chat baru. Chat yang sudah ada tetap jalan. */
+    restricted: boolean;
+    until?: Date;
+    /** Alasan asli dari WhatsApp, bila diberikan. */
+    reason?: string;
+};
+export type AccountLimits = Restriction & {
+    /** Kuota memulai chat baru. Kosong bila WhatsApp tidak memberikannya. */
+    newChats?: {
+        total: number;
+        used: number;
+        capped: boolean;
+        resetAt?: Date;
+    };
+};
 export type EngineEvents = {
     qr: [qr: string];
     /** Socket siap menerima permintaan pairing code. */
@@ -83,6 +116,8 @@ export type EngineEvents = {
     group: [group: string];
     call: [call: CallInfo];
     joinRequest: [group: string, request: JoinRequest];
+    receipt: [receipt: Receipt];
+    restriction: [state: Restriction];
     error: [error: unknown];
 };
 export type EngineConfig = {
@@ -117,6 +152,7 @@ export declare abstract class Engine extends SafeEmitter<EngineEvents> {
     abstract read(keys: WAMessageKey[]): Promise<void>;
     abstract presence(state: 'composing' | 'recording' | 'paused' | 'available' | 'unavailable', jid?: string): Promise<void>;
     abstract rejectCall(call: CallInfo): Promise<void>;
+    abstract limits(): Promise<AccountLimits>;
     abstract exists(phone: string): Promise<string | null>;
     abstract avatar(jid: string): Promise<string | undefined>;
     abstract setAvatar(jid: string, image: Buffer): Promise<void>;
@@ -141,6 +177,8 @@ export declare abstract class Engine extends SafeEmitter<EngineEvents> {
     abstract groupInviteCode(jid: string): Promise<string>;
     /** Matikan link lama dan buat kode baru. */
     abstract groupRevokeInvite(jid: string): Promise<string>;
+    /** Info grup dari kode undangan, tanpa bergabung. */
+    abstract groupInvite(code: string): Promise<GroupInvite>;
     abstract groupJoin(code: string): Promise<string>;
     abstract groupLeave(jid: string): Promise<void>;
     abstract groupRequests(jid: string): Promise<JoinRequest[]>;

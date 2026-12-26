@@ -1,9 +1,11 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bareJid, collect, isGroup, isLid, isPn, LimitedMap, phoneOf } from '../util.js';
+import { bareJid, collect, fetchThumbnail, isGroup, isLid, isPn, LimitedMap, phoneOf } from '../util.js';
+import { fromUnix, toNewChatQuota, toRestriction } from './limits.js';
 import { Engine } from './types.js';
 import { ZapoContent } from './zapo-content.js';
 const REVOKE = 0;
+const RESTRICTION_NOTICE = 'NotificationUserReachoutTimelockUpdate';
 const DROP_CHECK_MS = 500;
 const SECRET_TTL = 30 * 24 * 60 * 60_000;
 const toGroupInfo = (g) => ({
@@ -69,13 +71,14 @@ export class ZapoEngine extends Engine {
         this.store = store;
         this.raw = new zapo.WaClient({
             history: { enabled: false }, recoverFromClientTooOld: true,
-            ...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent } } : {}),
+            ...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent, linkPreview: agent } } : {}),
             ...options, store, sessionId: 'default'
         }, adaptLogger(logger));
         this.content = new ZapoContent(this.raw, logger, maxMediaBytes);
         this.bindConnection(this.raw);
         this.bindMessages(this.raw);
         this.bindGroupsAndCalls(this.raw);
+        this.bindReceiptsAndLimits(this.raw);
         this.connect();
     }
     openStore(zapo, sqlite) {
@@ -219,6 +222,29 @@ export class ZapoEngine extends Engine {
             this.emit('call', { id: e.callId, from, phone: phoneOf(e.callerPnJid, from), isVideo: e.isVideo, isGroup: !!e.groupJid });
         });
     }
+    bindReceiptsAndLimits(client) {
+        client.on('receipt', e => this.reportReceipt(e));
+        client.on('mex_notification', e => {
+            if (e.operationName === RESTRICTION_NOTICE)
+                this.reportRestriction(e);
+        });
+    }
+    reportReceipt({ status, chatJid, participantJid, recipientJid, fromSelfDevice, messageIds, rawNode }) {
+        const by = bareJid(participantJid ?? chatJid);
+        // Laporan dari perangkat lain milik nomor ini bukan tanda bahwa lawan chat sudah membaca.
+        const isOwnDevice = fromSelfDevice || !!recipientJid || by === this.me?.id || by === this.me?.lid;
+        if (isOwnDevice || status === 'inactive')
+            return;
+        for (const id of messageIds) {
+            this.emit('receipt', { key: { remoteJid: chatJid, id, fromMe: true }, by, status, at: fromUnix(rawNode.attrs.t) });
+        }
+    }
+    /** zapo belum menerjemahkan pemberitahuan ini, jadi isinya dibaca dari data mentah. */
+    reportRestriction(notice) {
+        const state = notice.data?.xwa2_notify_account_reachout_timelock;
+        if (state)
+            this.emit('restriction', toRestriction({ active: !!state.is_active, until: fromUnix(state.time_enforcement_ends), type: state.enforcement_type }));
+    }
     async release() {
         clearInterval(this.dropWatcher);
         this.dropWatcher = undefined;
@@ -312,6 +338,16 @@ export class ZapoEngine extends Engine {
             content: [{ tag: 'reject', attrs: { 'call-id': call.id, 'call-creator': call.from, count: '0' } }]
         });
     }
+    async limits() {
+        const [timelock, quota] = await Promise.all([
+            this.raw.message.getReachoutTimelock(),
+            this.raw.message.getNewChatMessageCapping().catch(error => void this.config.logger.warn({ error }, 'kuota chat baru tidak tersedia'))
+        ]);
+        return {
+            ...toRestriction({ active: timelock.isActive, until: fromUnix(timelock.enforcementEndsAt), type: timelock.enforcementType }),
+            newChats: toNewChatQuota({ total: quota?.totalQuota, used: quota?.usedQuota, status: quota?.cappingStatus, resetAt: fromUnix(quota?.cycleEndAt) })
+        };
+    }
     async exists(phone) {
         const [hit] = await this.raw.profile.getLidsByPhoneNumbers([phone]);
         return hit?.exists ? `${phone}@s.whatsapp.net` : null;
@@ -368,6 +404,11 @@ export class ZapoEngine extends Engine {
     }
     async groupRevokeInvite(jid) {
         return (await this.raw.group.revokeInvite(jid)).code;
+    }
+    async groupInvite(code) {
+        const { jid, subject } = await this.raw.group.queryGroupInviteInfo(code);
+        const picture = await this.raw.profile.getProfilePicture(jid, 'preview').catch(() => undefined);
+        return { id: jid, name: subject, photo: await fetchThumbnail(picture?.url, this.config.agent) };
     }
     async groupJoin(code) {
         return (await this.raw.group.joinGroupViaLink(code)).groupJid;

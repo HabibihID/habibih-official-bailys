@@ -1,12 +1,14 @@
 import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WAMessageContent, WAMessageKey } from 'baileys'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { BinaryNode, WaClient, WaGroupMetadata, WaIncomingMessageEvent, WaNewsletterMetadata, WaStore } from 'zapo-js'
-import { bareJid, collect, isGroup, isLid, isPn, LimitedMap, phoneOf, type ILogger } from '../util.js'
-import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
+import type { BinaryNode, WaClient, WaGroupMetadata, WaIncomingMessageEvent, WaIncomingReceiptEvent, WaMexNotificationEvent, WaNewsletterMetadata, WaStore } from 'zapo-js'
+import { bareJid, collect, fetchThumbnail, isGroup, isLid, isPn, LimitedMap, phoneOf, type ILogger } from '../util.js'
+import { fromUnix, toNewChatQuota, toRestriction } from './limits.js'
+import { Engine, type AccountLimits, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
 import { ZapoContent, type ZapoSendOptions } from './zapo-content.js'
 
 const REVOKE = 0
+const RESTRICTION_NOTICE = 'NotificationUserReachoutTimelockUpdate'
 const DROP_CHECK_MS = 500
 const SECRET_TTL = 30 * 24 * 60 * 60_000
 
@@ -83,13 +85,14 @@ export class ZapoEngine extends Engine {
 		this.store = store
 		this.raw = new zapo.WaClient({
 			history: { enabled: false }, recoverFromClientTooOld: true,
-			...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent } } : {}),
+			...(agent ? { proxy: { ws: agent, mediaUpload: agent, mediaDownload: agent, linkPreview: agent } } : {}),
 			...options, store, sessionId: 'default'
 		}, adaptLogger(logger)) as WaClient
 		this.content = new ZapoContent(this.raw, logger, maxMediaBytes)
 		this.bindConnection(this.raw)
 		this.bindMessages(this.raw)
 		this.bindGroupsAndCalls(this.raw)
+		this.bindReceiptsAndLimits(this.raw)
 		this.connect()
 	}
 
@@ -220,6 +223,27 @@ export class ZapoEngine extends Engine {
 		})
 	}
 
+	private bindReceiptsAndLimits(client: WaClient) {
+		client.on('receipt', e => this.reportReceipt(e))
+		client.on('mex_notification', e => {
+			if (e.operationName === RESTRICTION_NOTICE) this.reportRestriction(e)
+		})
+	}
+	private reportReceipt({ status, chatJid, participantJid, recipientJid, fromSelfDevice, messageIds, rawNode }: WaIncomingReceiptEvent) {
+		const by = bareJid(participantJid ?? chatJid)
+		// Laporan dari perangkat lain milik nomor ini bukan tanda bahwa lawan chat sudah membaca.
+		const isOwnDevice = fromSelfDevice || !!recipientJid || by === this.me?.id || by === this.me?.lid
+		if (isOwnDevice || status === 'inactive') return
+		for (const id of messageIds) {
+			this.emit('receipt', { key: { remoteJid: chatJid, id, fromMe: true }, by, status, at: fromUnix(rawNode.attrs.t) })
+		}
+	}
+	/** zapo belum menerjemahkan pemberitahuan ini, jadi isinya dibaca dari data mentah. */
+	private reportRestriction(notice: WaMexNotificationEvent) {
+		const state = (notice as { data?: Record<string, any> }).data?.xwa2_notify_account_reachout_timelock
+		if (state) this.emit('restriction', toRestriction({ active: !!state.is_active, until: fromUnix(state.time_enforcement_ends), type: state.enforcement_type }))
+	}
+
 	private async release() {
 		clearInterval(this.dropWatcher)
 		this.dropWatcher = undefined
@@ -306,6 +330,16 @@ export class ZapoEngine extends Engine {
 			content: [{ tag: 'reject', attrs: { 'call-id': call.id, 'call-creator': call.from, count: '0' } }]
 		})
 	}
+	async limits(): Promise<AccountLimits> {
+		const [timelock, quota] = await Promise.all([
+			this.raw.message.getReachoutTimelock(),
+			this.raw.message.getNewChatMessageCapping().catch(error => void this.config.logger.warn({ error }, 'kuota chat baru tidak tersedia'))
+		])
+		return {
+			...toRestriction({ active: timelock.isActive, until: fromUnix(timelock.enforcementEndsAt), type: timelock.enforcementType }),
+			newChats: toNewChatQuota({ total: quota?.totalQuota, used: quota?.usedQuota, status: quota?.cappingStatus, resetAt: fromUnix(quota?.cycleEndAt) })
+		}
+	}
 	async exists(phone: string) {
 		const [hit] = await this.raw.profile.getLidsByPhoneNumbers([phone])
 		return hit?.exists ? `${phone}@s.whatsapp.net` : null
@@ -354,6 +388,11 @@ export class ZapoEngine extends Engine {
 	}
 	async groupRevokeInvite(jid: string) {
 		return (await this.raw.group.revokeInvite(jid)).code
+	}
+	async groupInvite(code: string) {
+		const { jid, subject } = await this.raw.group.queryGroupInviteInfo(code)
+		const picture = await this.raw.profile.getProfilePicture(jid, 'preview').catch(() => undefined)
+		return { id: jid, name: subject, photo: await fetchThumbnail(picture?.url, this.config.agent) }
 	}
 	async groupJoin(code: string) {
 		return (await this.raw.group.joinGroupViaLink(code)).groupJid

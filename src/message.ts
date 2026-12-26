@@ -1,14 +1,16 @@
 import {
 	getContentType, getInteractiveResponse, isGroupStatusMessage, normalizeMessageContent,
-	type InteractiveResponse, type MiscMessageGenerationOptions, type WAMessage, type WAMessageContent, type WAMessageKey
+	type AnyMessageContent, type InteractiveResponse, type MiscMessageGenerationOptions, type WAMessage, type WAMessageContent, type WAMessageKey
 } from 'baileys'
 import type { Client } from './client.js'
 import type { FriendlyContent } from './content.js'
 import { bareJid, isGroup, isPn, jidUser, MB, MediaTooLargeError, normalizePhone } from './util.js'
 
+const [PIN, UNPIN] = [1, 2]
 const MEDIA_TYPES: Record<string, string> = {
 	imageMessage: 'image', videoMessage: 'video', ptvMessage: 'video', audioMessage: 'audio', documentMessage: 'document', stickerMessage: 'sticker'
 }
+const CAPTION_TYPES = ['imageMessage', 'videoMessage', 'documentMessage'] as const
 const TEXT_TYPES = new Set(['conversation', 'extendedTextMessage'])
 
 export type SendOptions = Omit<MiscMessageGenerationOptions, 'quoted'> & { quoted?: Message | WAMessage }
@@ -130,15 +132,25 @@ export class Message {
 	async delete(): Promise<void> {
 		await this.client.deliver(this.chat, { delete: this.key }, this.statusOptions)
 	}
-	/** Edit pesan milik bot sendiri. */
+	/** Edit pesan milik bot sendiri. Untuk gambar, video, dan dokumen yang diganti adalah caption-nya. */
 	async edit(text: string): Promise<void> {
-		await this.client.deliver(this.chat, { text, edit: this.key })
+		const content = this.isMedia ? { forward: this.withCaption(text) } : { text }
+		await this.client.deliver(this.chat, { ...content, edit: this.key } as AnyMessageContent)
+	}
+	/** Media yang sama dengan caption baru, supaya filenya tidak perlu diunggah ulang. */
+	private withCaption(caption: string): WAMessage {
+		const kind = CAPTION_TYPES.find(k => this.content?.[k])
+		if (!kind) throw new TypeError(`[habibih] pesan ${this.type} tidak punya caption untuk diedit`)
+		return { key: this.key, message: { [kind]: { ...this.content![kind], caption } } } as WAMessage
 	}
 	forward(jid: string): Promise<Message> {
 		return this.client.send(jid, { forward: this.raw })
 	}
 	async pin(seconds: 86400 | 604800 | 2592000 = 86400): Promise<void> {
-		await this.client.deliver(this.chat, { pin: this.key, type: 1, time: seconds })
+		await this.client.deliver(this.chat, { pin: this.key, type: PIN, time: seconds })
+	}
+	async unpin(): Promise<void> {
+		await this.client.deliver(this.chat, { pin: this.key, type: UNPIN })
 	}
 	/** Unduh media pesan ini, atau media dari pesan yang dibalas. Ditolak bila melebihi `maxMediaMB`. */
 	async download({ maxMB }: { maxMB?: number } = {}): Promise<Buffer> {

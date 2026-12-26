@@ -9,8 +9,9 @@ import { channelActions } from './channel.js'
 import { CommandRouter, defaultReplies, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js'
 import { normalizeContent, warnButtons, type FriendlyContent, type MediaInput } from './content.js'
 import { BaileysEngine } from './engine/baileys.js'
-import type { CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult } from './engine/types.js'
+import type { AccountLimits, CallInfo, ChannelInfo, CloseInfo, Engine, GroupInfo, JoinRequest, Me, ParticipantAction, ParticipantResult, Receipt, Restriction } from './engine/types.js'
 import { GroupDirectory, groupActions } from './groups.js'
+import { InvitePreviews } from './invites.js'
 import { Message, type SendOptions } from './message.js'
 import { Outbox } from './outbox.js'
 import { pickedOptions, PollStore } from './polls.js'
@@ -79,6 +80,13 @@ export type ClientEvents = {
 	vote: [event: { chat: string; voter: string; options: string[]; poll?: Message; key: WAMessageKey }]
 	members: [event: { group: string; action: ParticipantAction; members: string[]; author?: string }]
 	call: [call: CallInfo & { reject(): Promise<void> }]
+	/**
+	 * Pesan bot sampai (`delivered`), dibaca (`read`), diputar (`played`), atau ditolak WhatsApp (`failed`).
+	 * Di grup datang sekali untuk tiap anggota.
+	 */
+	receipt: [event: Omit<Receipt, 'at'> & { chat: string; at: Date; message?: Message }]
+	/** WhatsApp mulai atau berhenti membatasi nomor ini untuk memulai chat baru. */
+	restriction: [state: Restriction]
 	/** Ada yang minta masuk grup. Bot harus admin. */
 	joinRequest: [request: JoinRequest & { group: string; approve(): Promise<ParticipantResult[]>; reject(): Promise<ParticipantResult[]> }]
 	/** Command selesai: berhasil, ditolak (izin, cooldown, argumen), atau gagal. */
@@ -101,6 +109,9 @@ export class Client extends SafeEmitter<ClientEvents> {
 	readonly commands: CommandRouter
 	private readonly options: ClientOptions
 	private readonly owners: Set<string>
+	private readonly invites = new InvitePreviews(() => this.engine)
+	private readonly reportedReceipts = new LimitedMap<string, true>(10_000)
+	private restriction: Restriction = { restricted: false }
 	private readonly seen = new LimitedMap<string, WAMessage>(3000)
 	private readonly watchers: FSWatcher[] = []
 	private readonly outbox: Outbox
@@ -230,11 +241,27 @@ export class Client extends SafeEmitter<ClientEvents> {
 			this.emit('members', { group, action, members, author })
 		})
 		engine.on('group', group => this.directory.forget(group))
+		engine.on('receipt', receipt => this.reportReceipt(receipt))
+		engine.on('restriction', state => this.updateRestriction(state))
 		engine.on('joinRequest', (group, request) => {
 			const g = this.group(group)
 			this.emit('joinRequest', { ...request, group, approve: () => g.approve(request), reject: () => g.reject(request) })
 		})
 		engine.on('call', call => void this.emit('call', { ...call, reject: () => engine.rejectCall(call) }))
+	}
+
+	private reportReceipt(receipt: Receipt): void {
+		if (!this.listenerCount('receipt')) return
+		// Tiap perangkat milik orang yang sama mengirim laporannya sendiri; cukup diteruskan sekali.
+		const report = `${receipt.key.id}|${receipt.by}|${receipt.status}`
+		if (this.reportedReceipts.has(report)) return
+		this.reportedReceipts.set(report, true)
+		this.emit('receipt', { ...receipt, chat: receipt.key.remoteJid ?? '', at: receipt.at ?? new Date(), message: this.lookup(receipt.key) })
+	}
+	private updateRestriction({ restricted, until, reason }: Restriction): void {
+		const before = this.restriction
+		this.restriction = { restricted, until, reason }
+		if (before.restricted !== restricted || before.until?.getTime() !== until?.getTime()) this.emit('restriction', this.restriction)
 	}
 
 	private lookup(key: WAMessageKey): Message | undefined {
@@ -314,7 +341,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 	/** Kirim apa pun. `jid` boleh nomor biasa (`628…`) atau JID. */
 	async send(jid: string, content: FriendlyContent, options: SendOptions = {}): Promise<Message> {
 		const to = toJid(jid)
-		const ready = await this.withPlayableAudio(warnButtons(normalizeContent(content)))
+		const ready = await this.withPlayableAudio(await this.invites.addTo(warnButtons(normalizeContent(content))))
 		const sent = await this.deliver(to, ready, withRawQuote(options))
 		return new Message(this, sent ?? ({ key: { remoteJid: to, id: randomUUID(), fromMe: true } } as WAMessage))
 	}
@@ -351,6 +378,12 @@ export class Client extends SafeEmitter<ClientEvents> {
 	/** Cek nomor terdaftar di WhatsApp. Hasil JID atau `null`. */
 	exists(phone: string): Promise<string | null> {
 		return this.engine.exists(normalizePhone(phone))
+	}
+	/** Cek apakah WhatsApp sedang membatasi nomor ini, dan sisa kuota memulai chat baru bila ada. */
+	async limits(): Promise<AccountLimits> {
+		const limits = await this.engine.limits()
+		this.updateRestriction(limits)
+		return limits
 	}
 	/** URL foto profil, atau `undefined` bila disembunyikan. */
 	avatar(jid: string): Promise<string | undefined> {

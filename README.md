@@ -137,8 +137,13 @@ await client.sendGroupStatus(grup, 'Teks saja', { backgroundColor: '#075E54' })
 const sent = await m.reply('Memproses…')
 await sent.edit('Selesai')
 await sent.react('✅')
+await sent.pin()                       // sent.unpin() untuk melepas
 await sent.delete()
 ```
+
+`sent.edit()` pada gambar, video, atau dokumen mengganti caption-nya. WhatsApp hanya menerima edit sampai sekitar 15 menit setelah pesan dikirim.
+
+**Link undangan grup** otomatis tampil dengan nama dan foto grup. Fotonya bisa kosong bila bot bukan anggota grup itu. Matikan untuk satu pesan: `{ text, linkPreview: null }`. Pratinjau untuk link lain di Baileys butuh `npm install link-preview-js@4`; zapo membuatnya sendiri.
 
 Konten asli Baileys juga diterima.
 
@@ -186,7 +191,7 @@ if (jawab?.text === 'Ya') { /* … */ }
 
 `text` `type` `args` `query` `command` `prefix` `chat` `sender` `phone` `name` `isGroup` `isMedia` `fileSize` `mimetype` `mentions` `targets` `quoted` `label` `response` `fromMe` `timestamp` `raw`
 
-`reply()` `send()` `react()` `edit()` `delete()` `forward()` `pin()` `download()` `ask()` `read()` `typing()` `recording()`
+`reply()` `send()` `react()` `edit()` `delete()` `forward()` `pin()` `unpin()` `download()` `ask()` `read()` `typing()` `recording()`
 
 `m.phone` bisa `null`: WhatsApp kadang hanya memberi LID (nomor disembunyikan). Pakai `m.sender` sebagai kunci database, mention, dan kick.
 
@@ -266,10 +271,35 @@ Nomor HP disamarkan. Untuk membuat log sendiri, pakai event `command`: `{ messag
 | `message` | Pesan baru |
 | `reaction`, `edit`, `delete`, `vote` | Reaksi, edit, hapus, suara poll |
 | `command` | Command selesai: `ok`, `denied`, atau `error`, dengan lama prosesnya |
+| `receipt` | Pesan bot `delivered`, `read`, `played`, atau `failed` |
+| `restriction` | Nomor mulai atau berhenti dibatasi WhatsApp |
 | `members` | Anggota masuk/keluar/naik/turun |
 | `joinRequest` | Permintaan masuk grup, dengan `approve()` dan `reject()` |
 | `call` | Telepon masuk, tolak dengan `call.reject()` |
 | `error` | Error dari command, plugin, atau koneksi |
+
+**Status pesan**
+
+```js
+client.on('receipt', ({ status, by, at, chat, key, message, code }) => {
+  if (status === 'read') console.log(`${by} membaca: ${message?.text}`)
+  if (status === 'failed') console.log(`Ditolak WhatsApp, kode ${code}`)
+})
+```
+
+- `delivered` bisa terlewat: kadang WhatsApp langsung melapor `read`. Orang yang mematikan centang biru tidak pernah melapor `read`.
+- `message` hanya terisi bila bot masih mengingat pesannya.
+- Di zapo, pesan yang ditolak langsung membuat `client.send()` gagal, bukan lewat `failed`.
+
+**Batas akun**
+
+```js
+const { restricted, until, reason, newChats } = await client.limits()
+if (restricted) console.log('Jangan mulai chat baru sampai', until)
+if (newChats) console.log(`Kuota chat baru: ${newChats.used}/${newChats.total}`)
+```
+
+Yang dibatasi hanya memulai chat baru; chat yang sudah ada tetap jalan. `newChats` kosong bila WhatsApp tidak memberi kuota untuk nomor itu.
 
 ## Opsi `Client`
 
@@ -304,6 +334,8 @@ Objek asli mesin ada di `client.engine.raw`.
 - **Bot berhenti saat terminal ditutup**: `npm i -g pm2 && pm2 start index.js --name bot`.
 
 ## Pengembangan
+
+Perubahan tiap versi ada di [CHANGELOG.md](CHANGELOG.md).
 
 `npm install && npm test`. Folder `dist` ikut disimpan di repo supaya bisa dipasang langsung dari GitHub; jalankan `npm run build` sebelum commit. Tes berjalan ke server WhatsApp tiruan (`@zapo-js/fake-server`), tanpa nomor asli.
 

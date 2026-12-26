@@ -1,6 +1,6 @@
 import { type AnyMessageContent, type MiscMessageGenerationOptions, type WAMessage, type WAMessageKey } from 'baileys';
 import { type HabibihSocket } from '../socket.js';
-import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
+import { Engine, type AccountLimits, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js';
 export declare class BaileysEngine extends Engine {
     private readonly config;
     readonly name = "baileys";
@@ -12,6 +12,7 @@ export declare class BaileysEngine extends Engine {
     private loginOffered;
     constructor(config: EngineConfig);
     get me(): Me | undefined;
+    private isMe;
     get connected(): boolean;
     /** Sudah benar-benar tertaut? `creds.me` juga terisi saat pairing code baru diminta, jadi tidak cukup. */
     private get paired();
@@ -19,6 +20,10 @@ export declare class BaileysEngine extends Engine {
     private readonly reconnect;
     start(): Promise<void>;
     private bind;
+    /** Laporan yang datang tepat setelah pengiriman tidak punya event sendiri; Baileys menempelkannya di pesan ini. */
+    private recordSent;
+    private reportRejection;
+    private reportReceipt;
     private disconnect;
     private release;
     private releaseAndForget;
@@ -30,6 +35,7 @@ export declare class BaileysEngine extends Engine {
     read(keys: WAMessageKey[]): Promise<void>;
     presence(state: Parameters<Engine['presence']>[0], jid?: string): Promise<void>;
     rejectCall(call: CallInfo): Promise<void>;
+    limits(): Promise<AccountLimits>;
     exists(phone: string): Promise<string | null>;
     avatar(jid: string): Promise<string | undefined>;
     setAvatar(jid: string, image: Buffer): Promise<void>;
@@ -50,6 +56,11 @@ export declare class BaileysEngine extends Engine {
     groupUpdate(jid: string, { name, desc, announce, locked, ephemeral, approval }: Parameters<Engine['groupUpdate']>[1]): Promise<void>;
     groupInviteCode(jid: string): Promise<string>;
     groupRevokeInvite(jid: string): Promise<string>;
+    groupInvite(code: string): Promise<{
+        id: string;
+        name: string;
+        photo: Buffer<ArrayBufferLike> | undefined;
+    }>;
     groupJoin(code: string): Promise<string>;
     groupLeave(jid: string): Promise<void>;
     groupRequests(jid: string): Promise<{

@@ -1,12 +1,13 @@
 import {
-	DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore,
-	type AnyMessageContent, type GroupMetadata, type MiscMessageGenerationOptions, type NewsletterMetadata, type ReconnectContext, type WAMessage, type WAMessageKey
+	DisconnectReason, defaultReconnectPolicy, makeCacheableSignalKeyStore, WAMessageStatus,
+	type AnyMessageContent, type GroupMetadata, type MiscMessageGenerationOptions, type MessageUserReceiptUpdate, type NewsletterMetadata, type ReachoutTimelockState, type ReconnectContext, type WAMessage, type WAMessageKey
 } from 'baileys'
 import type { Agent as HttpsAgent } from 'node:https'
 import { makeWASocket, type HabibihSocket } from '../socket.js'
-import { bareJid, collect, isLid, isPn, phoneOf } from '../util.js'
+import { bareJid, collect, fetchThumbnail, isLid, isPn, phoneOf } from '../util.js'
 import { openAuth, type AuthStore } from './auth.js'
-import { Engine, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction } from './types.js'
+import { fromUnix, toNewChatQuota, toRestriction } from './limits.js'
+import { Engine, type AccountLimits, type CallInfo, type ChannelAction, type ChannelInfo, type EngineConfig, type GroupInfo, type Me, type ParticipantAction, type Receipt, type Restriction } from './types.js'
 
 const toGroupInfo = (g: GroupMetadata): GroupInfo => ({
 	id: g.id, name: g.subject, desc: g.desc, owner: g.ownerPn ?? g.owner, announce: !!g.announce, locked: !!g.restrict, raw: g,
@@ -32,6 +33,19 @@ const toChannelInfo = (c: NewsletterMetadata): ChannelInfo => {
 	}
 }
 
+const restrictionOf = ({ isActive, timeEnforcementEnds, enforcementType }: ReachoutTimelockState): Restriction =>
+	toRestriction({ active: !!isActive, until: timeEnforcementEnds, type: enforcementType })
+
+/** Satu catatan bisa memuat beberapa status, karena Baileys menggabungkan laporan yang datang berdekatan. */
+const toReceipts = ({ key, receipt }: MessageUserReceiptUpdate): Receipt[] => {
+	const times = { delivered: receipt.receiptTimestamp, read: receipt.readTimestamp, played: receipt.playedTimestamp }
+	const by = receipt.userJid ?? bareJid(key.remoteJid)
+	return Object.entries(times).flatMap(([status, time]) => {
+		const at = fromUnix(Number(time))
+		return at ? [{ key: { ...key, remoteJid: bareJid(key.remoteJid) }, by, status: status as Receipt['status'], at }] : []
+	})
+}
+
 /** Baileys mengubah objek pesannya sendiri saat ada edit/hapus, jadi simpan salinan. */
 const snapshot = (msg: WAMessage): WAMessage => ({ ...msg, key: { ...msg.key } })
 
@@ -51,6 +65,10 @@ export class BaileysEngine extends Engine {
 	get me(): Me | undefined {
 		const user = this.raw?.user
 		return user?.id ? { id: bareJid(user.id), lid: user.lid ? bareJid(user.lid) : undefined, name: user.name } : undefined
+	}
+
+	private isMe(jid: string | null | undefined): boolean {
+		return bareJid(jid) === this.me?.id || bareJid(jid) === this.me?.lid
 	}
 
 	get connected(): boolean {
@@ -120,7 +138,8 @@ export class BaileysEngine extends Engine {
 		}
 		let codeAsked = false
 		ev.on('creds.update', guard(() => this.auth?.save()))
-		ev.on('connection.update', guard(async ({ connection, qr, lastDisconnect }) => {
+		ev.on('connection.update', guard(async ({ connection, qr, lastDisconnect, reachoutTimeLock }) => {
+			if (reachoutTimeLock) this.emit('restriction', restrictionOf(reachoutTimeLock))
 			if (qr) {
 				this.loginOffered = true
 				if (!this.config.usePairingCode) this.emit('qr', qr)
@@ -151,7 +170,7 @@ export class BaileysEngine extends Engine {
 		ev.on('messages.upsert', guard(({ messages, type }) => {
 			for (const original of messages) {
 				const msg = snapshot(original)
-				if (type === 'append' && msg.key.fromMe) this.emit('sent', msg)
+				if (type === 'append' && msg.key.fromMe) this.recordSent(msg)
 				else if (type === 'notify' && msg.message) this.emit('message', msg)
 			}
 		}))
@@ -159,10 +178,14 @@ export class BaileysEngine extends Engine {
 			for (const { key, update } of updates) {
 				if (update.messageStubType === 1 && update.message === null) this.emit('delete', key, update.key ?? key)
 				else if (update.message?.editedMessage?.message) this.emit('edit', key, update.message.editedMessage.message)
+				this.reportRejection(key, update)
 				for (const vote of update.pollUpdates ?? []) {
 					this.emit('vote', key, vote.pollUpdateMessageKey as WAMessageKey, (vote.vote?.selectedOptions ?? []) as Uint8Array[])
 				}
 			}
+		}))
+		ev.on('message-receipt.update', guard(updates => {
+			for (const update of updates) this.reportReceipt(update)
 		}))
 		ev.on('messages.reaction', guard(list => {
 			for (const { key, reaction } of list) this.emit('reaction', key, reaction.text ?? '', reaction.key as WAMessageKey)
@@ -183,6 +206,22 @@ export class BaileysEngine extends Engine {
 				this.emit('call', { id: c.id, from: c.from, phone: phoneOf(c.callerPn, c.from), isVideo: !!c.isVideo, isGroup: !!c.isGroup })
 			}
 		}))
+	}
+
+	/** Laporan yang datang tepat setelah pengiriman tidak punya event sendiri; Baileys menempelkannya di pesan ini. */
+	private recordSent(msg: WAMessage) {
+		this.emit('sent', msg)
+		this.reportRejection(msg.key, msg)
+		for (const receipt of msg.userReceipt ?? []) this.reportReceipt({ key: msg.key, receipt })
+	}
+	private reportRejection(key: WAMessageKey, { status, messageStubParameters }: Partial<WAMessage>) {
+		if (status !== WAMessageStatus.ERROR || !key.fromMe) return
+		this.emit('receipt', { key, by: bareJid(key.remoteJid), status: 'failed', code: messageStubParameters?.[0] ?? undefined })
+	}
+	private reportReceipt(update: MessageUserReceiptUpdate) {
+		// Perangkat lain milik nomor ini juga melapor; itu bukan lawan chat.
+		if (!update.key.fromMe || this.isMe(update.receipt.userJid)) return
+		for (const receipt of toReceipts(update)) this.emit('receipt', receipt)
 	}
 
 	private async disconnect(): Promise<AuthStore | undefined> {
@@ -233,6 +272,16 @@ export class BaileysEngine extends Engine {
 	async rejectCall(call: CallInfo) {
 		await this.raw.rejectCall(call.id, call.from)
 	}
+	async limits(): Promise<AccountLimits> {
+		const [timelock, quota] = await Promise.all([
+			this.raw.fetchAccountReachoutTimelock(),
+			this.raw.fetchNewChatMessageCap().catch(error => void this.config.logger.warn({ error }, 'kuota chat baru tidak tersedia'))
+		])
+		return {
+			...restrictionOf(timelock),
+			newChats: toNewChatQuota({ total: quota?.total_quota, used: quota?.used_quota, status: quota?.capping_status, resetAt: fromUnix(quota?.cycle_end_timestamp) })
+		}
+	}
 	async exists(phone: string) {
 		const [hit] = (await this.raw.onWhatsApp(phone)) ?? []
 		return hit?.exists ? hit.jid : null
@@ -279,6 +328,11 @@ export class BaileysEngine extends Engine {
 	}
 	async groupRevokeInvite(jid: string) {
 		return (await this.raw.groupRevokeInvite(jid)) ?? ''
+	}
+	async groupInvite(code: string) {
+		const { id, subject } = await this.raw.groupGetInviteInfo(code) as GroupMetadata
+		const photoUrl = await this.raw.profilePictureUrl(id, 'preview').catch(() => undefined)
+		return { id, name: subject, photo: await fetchThumbnail(photoUrl, this.config.agent) }
 	}
 	async groupJoin(code: string) {
 		return (await this.raw.groupAcceptInvite(code)) ?? ''
