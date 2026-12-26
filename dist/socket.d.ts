@@ -8,5 +8,9 @@ export type HabibihSocket = Omit<WASocket, 'sendMessage'> & {
         caption?: string;
     }, options?: MiscMessageGenerationOptions): Promise<WAMessage | undefined>;
 };
+export type HabibihSocketConfig = UserFacingSocketConfig & {
+    /** Saluran yang otomatis diikuti saat soket tersambung. Default lima saluran bawaan; `false` untuk mematikan. */
+    channels?: string[] | false;
+};
 /** Pengganti langsung `makeWASocket` dari Baileys: semua fungsi asli tetap ada. */
-export declare const makeWASocket: (config: UserFacingSocketConfig) => HabibihSocket;
+export declare const makeWASocket: ({ channels, ...config }: HabibihSocketConfig) => HabibihSocket;

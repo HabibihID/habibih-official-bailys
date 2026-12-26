@@ -46,9 +46,10 @@ export const engineOptions = (engine, server) => engine === 'baileys'
 	: { chatSocketUrls: [server.url], testHooks: { noiseRootCa: server.noiseRootCa }, proxy: { mediaUpload: server.mediaProxyAgent, mediaDownload: localMedia(server) } }
 
 /** Bot sungguhan yang tertaut ke server WhatsApp tiruan lewat QR. */
-export const pairedBot = async (engine, options = {}) => {
+export const pairedBot = async (engine, options = {}, setup) => {
 	const server = await FakeWaServer.start({ successNodeAttributes: { lid: BOT_LID } })
 	answerLids(server)
+	await setup?.(server)
 	const sessionsDir = tmp()
 	const errors = []
 	const client = new Client({ engine, sessionsDir, printLogin: false, engineOptions: engineOptions(engine, server), ...options })
