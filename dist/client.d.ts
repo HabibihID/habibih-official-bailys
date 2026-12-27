@@ -42,8 +42,6 @@ export type ClientOptions = {
     queueTimeout?: number;
     /** Logger pino untuk log internal. Default senyap. */
     logger?: ILogger;
-    /** Saluran WhatsApp yang otomatis diikuti saat bot tersambung. Default lima saluran bawaan; isi `[]` untuk mematikan. */
-    channels?: string[];
     /** Opsi tambahan yang diteruskan ke `makeWASocket` atau `WaClient`. */
     engineOptions?: Record<string, unknown>;
 };
@@ -139,7 +137,6 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     private readonly outbox;
     private readonly answers;
     private readonly directory;
-    private readonly followedChannels;
     private polls?;
     constructor(options?: ClientOptions);
     /** @internal */
@@ -157,8 +154,6 @@ export declare class Client extends SafeEmitter<ClientEvents> {
     /** Keluar dari perangkat tertaut dan hapus sesi. */
     logout(): Promise<void>;
     private bindConnection;
-    /** Ikuti channel bawaan (atau dari opsi `channels`) tiap tersambung. Satu gagal tidak menghentikan yang lain. */
-    private autoFollowChannels;
     private bindActivity;
     private reportReceipt;
     private updateRestriction;

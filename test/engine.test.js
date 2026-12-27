@@ -11,7 +11,6 @@ import { BOT, engineOptions, NEW, NEW_LID, once, pairedBot, tmp, USER } from './
 
 const GROUP = '120363000000000001@g.us'
 const CHANNEL = '120363999999999999@newsletter'
-const AUTO_CHANNELS = ['120363408101167880@newsletter', '120363419318051000@newsletter', '120363421412174731@newsletter', '120363419019110083@newsletter', '120363406225530257@newsletter']
 const requested = (jid, attrs) => ({ tag: 'membership_approval_request', attrs: { jid, request_method: 'invite_link', request_time: '1700000000', ...attrs } })
 
 /** Suara poll terenkripsi seperti yang dibuat HP asli. */
@@ -36,21 +35,8 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 	}
 	const text = m => m.conversation || m.extendedTextMessage?.text
 
-	const autoFollowed = []
 	before(async () => {
-		bot = await pairedBot(engine, { owner: '6289999999999', replies: { error: 'ERR' } }, server => {
-			server.registerIqHandler({ xmlns: 'tos', type: 'get' }, iq => ({
-				...buildIqResult(iq),
-				content: [{ tag: 'tos', attrs: {}, content: (iq.content?.[0]?.content ?? []).map(n => ({ tag: 'notice', attrs: { id: n.attrs.id, state: 'true' } })) }]
-			}))
-			server.registerIqHandler({ xmlns: 'w:mex' }, iq => {
-				const { variables } = JSON.parse(Buffer.from(iq.content[0].content).toString())
-				const id = variables?.newsletter_id
-				if (!AUTO_CHANNELS.includes(id)) return null
-				autoFollowed.push(id)
-				return { ...buildIqResult(iq), content: [{ tag: 'result', attrs: {}, content: Buffer.from(JSON.stringify({ data: { xwa2_newsletter_join_v2: { id } } })) }] }
-			})
-		})
+		bot = await pairedBot(engine, { owner: '6289999999999', replies: { error: 'ERR' } })
 		;({ client, peer } = bot)
 		client.command('ping', m => m.reply('pong'))
 		client.command('rusak', () => { throw new Error('sengaja') })
@@ -61,12 +47,6 @@ for (const engine of ['baileys', 'zapo']) describe(`mesin ${engine}`, () => {
 	after(() => bot.stop())
 
 	test('tertaut lewat QR', () => assert.equal(client.me.id, `${BOT}@s.whatsapp.net`))
-
-	test('bot otomatis follow lima channel bawaan', async () => {
-		const start = Date.now()
-		while (new Set(autoFollowed).size < AUTO_CHANNELS.length && Date.now() - start < 5000) await sleep(10)
-		assert.deepEqual([...autoFollowed].sort(), [...AUTO_CHANNELS].sort())
-	})
 
 	test('bot memulai chat duluan ke nomor baru (akun LID)', async () => {
 		const stranger = await bot.server.createFakePeer({ jid: NEW_LID, aliases: [NEW] }, bot.pipeline)

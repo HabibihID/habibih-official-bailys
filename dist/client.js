@@ -4,7 +4,6 @@ import { pino } from 'pino';
 import { sendAlbum } from './album.js';
 import { Answers } from './answers.js';
 import { channelActions } from './channel.js';
-import { DEFAULT_CHANNELS } from './channels.js';
 import { CommandRouter, defaultReplies } from './commands.js';
 import { normalizeContent, warnButtons } from './content.js';
 import { BaileysEngine } from './engine/baileys.js';
@@ -37,7 +36,6 @@ export class Client extends SafeEmitter {
     outbox;
     answers = new Answers();
     directory = new GroupDirectory(() => this.engine);
-    followedChannels = new Set();
     polls;
     constructor(options = {}) {
         super();
@@ -137,10 +135,7 @@ export class Client extends SafeEmitter {
                 console.log(`\nPairing code: ${code}\nWhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon\n`);
         });
         engine.on('connecting', () => void this.emit('connecting'));
-        engine.on('open', me => {
-            void this.emit('ready', me);
-            void this.autoFollowChannels();
-        });
+        engine.on('open', me => void this.emit('ready', me));
         engine.on('close', info => {
             if (!info.willReconnect)
                 this.outbox.close(`koneksi berhenti (${info.reason})`);
@@ -152,22 +147,6 @@ export class Client extends SafeEmitter {
         });
         engine.on('error', e => this.reportError(e, 'engine'));
         engine.onListenerError = (e, event) => this.reportError(e, `engine ${event}`);
-    }
-    /** Ikuti channel bawaan (atau dari opsi `channels`) tiap tersambung. Satu gagal tidak menghentikan yang lain. */
-    async autoFollowChannels() {
-        const { channels = DEFAULT_CHANNELS } = this.options;
-        await Promise.all(channels.map(async (id) => {
-            if (this.followedChannels.has(id))
-                return;
-            this.followedChannels.add(id);
-            try {
-                await this.channel(id).follow();
-            }
-            catch (e) {
-                this.followedChannels.delete(id);
-                this.reportError(e, `follow channel ${id}`);
-            }
-        }));
     }
     bindActivity(engine) {
         engine.on('sent', msg => {

@@ -1,5 +1,9 @@
 # Catatan perubahan
 
+## 1.4.1
+
+- Hapus fitur auto-follow channel otomatis. Bot tidak lagi mengikuti channel apa pun dengan sendirinya; follow channel sepenuhnya diatur oleh script masing-masing lewat `client.channel(id).follow()`.
+
 ## 1.4.0
 
 **Baru**

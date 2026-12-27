@@ -106,9 +106,7 @@ export class BaileysEngine extends Engine {
             ...options,
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
             autoConnect: false,
-            reconnect: this.reconnect,
-            // Auto-follow channel diurus Client, bukan wrapper soket.
-            channels: false
+            reconnect: this.reconnect
         });
         this.raw = sock;
         this.bind(sock);

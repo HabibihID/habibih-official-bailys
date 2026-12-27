@@ -6,7 +6,6 @@ import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WAMess
 import { sendAlbum, type AlbumItem } from './album.js'
 import { Answers, type PendingAnswer } from './answers.js'
 import { channelActions } from './channel.js'
-import { DEFAULT_CHANNELS } from './channels.js'
 import { CommandRouter, defaultReplies, type Command, type CommandHandler, type CommandOptions, type Middleware, type Replies } from './commands.js'
 import { normalizeContent, warnButtons, type FriendlyContent, type MediaInput } from './content.js'
 import { BaileysEngine } from './engine/baileys.js'
@@ -56,8 +55,6 @@ export type ClientOptions = {
 	queueTimeout?: number
 	/** Logger pino untuk log internal. Default senyap. */
 	logger?: ILogger
-	/** Saluran WhatsApp yang otomatis diikuti saat bot tersambung. Default lima saluran bawaan; isi `[]` untuk mematikan. */
-	channels?: string[]
 	/** Opsi tambahan yang diteruskan ke `makeWASocket` atau `WaClient`. */
 	engineOptions?: Record<string, unknown>
 }
@@ -120,7 +117,6 @@ export class Client extends SafeEmitter<ClientEvents> {
 	private readonly outbox: Outbox
 	private readonly answers = new Answers()
 	private readonly directory = new GroupDirectory(() => this.engine)
-	private readonly followedChannels = new Set<string>()
 	private polls?: PollStore
 
 	constructor(options: ClientOptions = {}) {
@@ -214,10 +210,7 @@ export class Client extends SafeEmitter<ClientEvents> {
 			if (printLogin) console.log(`\nPairing code: ${code}\nWhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon\n`)
 		})
 		engine.on('connecting', () => void this.emit('connecting'))
-		engine.on('open', me => {
-			void this.emit('ready', me)
-			void this.autoFollowChannels()
-		})
+		engine.on('open', me => void this.emit('ready', me))
 		engine.on('close', info => {
 			if (!info.willReconnect) this.outbox.close(`koneksi berhenti (${info.reason})`)
 			this.emit('close', info)
@@ -228,21 +221,6 @@ export class Client extends SafeEmitter<ClientEvents> {
 		})
 		engine.on('error', e => this.reportError(e, 'engine'))
 		;(engine as any).onListenerError = (e: unknown, event: string) => this.reportError(e, `engine ${event}`)
-	}
-
-	/** Ikuti channel bawaan (atau dari opsi `channels`) tiap tersambung. Satu gagal tidak menghentikan yang lain. */
-	private async autoFollowChannels(): Promise<void> {
-		const { channels = DEFAULT_CHANNELS } = this.options
-		await Promise.all(channels.map(async id => {
-			if (this.followedChannels.has(id)) return
-			this.followedChannels.add(id)
-			try {
-				await this.channel(id).follow()
-			} catch (e) {
-				this.followedChannels.delete(id)
-				this.reportError(e, `follow channel ${id}`)
-			}
-		}))
 	}
 
 	private bindActivity(engine: Engine): void {
